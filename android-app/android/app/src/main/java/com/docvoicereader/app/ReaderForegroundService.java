@@ -58,9 +58,11 @@ public class ReaderForegroundService extends Service {
     public static class QueueItem {
         public final int id;
         public final String text;
-        public QueueItem(int id, String text) {
+        public final String displayText;
+        public QueueItem(int id, String text, String displayText) {
             this.id = id;
             this.text = text;
+            this.displayText = (displayText != null && !displayText.isEmpty()) ? displayText : text;
         }
     }
 
@@ -113,6 +115,13 @@ public class ReaderForegroundService extends Service {
     private volatile boolean isPaused = false;
     private volatile boolean isLoading = false;
     private boolean pausedByAudioFocus = false;
+
+    // Background Single-Sentence / A-B Range Loop config
+    private String loopMode = "off"; // "off" | "single" | "ab"
+    private int loopStartId = -1;
+    private int loopEndId = -1;
+    private int loopTargetCount = 0; // 0 = infinite
+    private int loopDoneCount = 0;
 
     private final AudioManager.OnAudioFocusChangeListener focusListener = focusChange -> {
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
@@ -374,9 +383,19 @@ public class ReaderForegroundService extends Service {
         });
     }
 
+    public void setLoopConfig(String mode, int startId, int endId, int targetCount) {
+        mainHandler.post(() -> {
+            this.loopMode = mode != null ? mode : "off";
+            this.loopStartId = startId;
+            this.loopEndId = endId;
+            this.loopTargetCount = Math.max(0, targetCount);
+            this.loopDoneCount = 0;
+        });
+    }
+
     private String getCurrentSentenceText() {
         if (queueIndex >= 0 && queueIndex < queue.size()) {
-            String t = queue.get(queueIndex).text;
+            String t = queue.get(queueIndex).displayText;
             return t != null ? t : "";
         }
         return "";
@@ -384,7 +403,7 @@ public class ReaderForegroundService extends Service {
 
     private String getNextSentenceText() {
         if (queueIndex + 1 >= 0 && queueIndex + 1 < queue.size()) {
-            String t = queue.get(queueIndex + 1).text;
+            String t = queue.get(queueIndex + 1).displayText;
             return t != null ? t : "";
         }
         return "";
@@ -468,6 +487,40 @@ public class ReaderForegroundService extends Service {
 
     private void advanceNext(int token) {
         if (token != playToken.get() || isPaused) return;
+
+        // Background single-sentence loop
+        if ("single".equals(loopMode) && queueIndex >= 0 && queueIndex < queue.size()) {
+            loopDoneCount += 1;
+            if (loopTargetCount == 0 || loopDoneCount < loopTargetCount) {
+                playQueueIndex(queueIndex);
+                return;
+            }
+            loopDoneCount = 0;
+        }
+
+        // Background A-B range loop (matches original sentence id)
+        if ("ab".equals(loopMode) && loopStartId >= 0 && loopEndId >= loopStartId && queueIndex >= 0 && queueIndex < queue.size()) {
+            int curSentenceId = queue.get(queueIndex).id;
+            if (curSentenceId >= loopEndId) {
+                loopDoneCount += 1;
+                if (loopTargetCount == 0 || loopDoneCount < loopTargetCount) {
+                    int targetQueueIdx = -1;
+                    for (int i = 0; i < queue.size(); i++) {
+                        if (queue.get(i).id >= loopStartId) {
+                            targetQueueIdx = i;
+                            break;
+                        }
+                    }
+                    if (targetQueueIdx >= 0) {
+                        playQueueIndex(targetQueueIdx);
+                        return;
+                    }
+                }
+                loopDoneCount = 0;
+                loopMode = "off";
+            }
+        }
+
         int nextIdx = queueIndex + 1;
         if (nextIdx < queue.size()) {
             playQueueIndex(nextIdx);

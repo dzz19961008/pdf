@@ -4,12 +4,14 @@
  */
 import mammoth from 'mammoth/mammoth.browser.js';
 import { marked } from 'marked';
+import JSZip from 'jszip';
 
-export const SUPPORTED_EXTS = new Set(['.pdf', '.docx', '.md', '.markdown', '.txt']);
+export const SUPPORTED_EXTS = new Set(['.pdf', '.epub', '.docx', '.md', '.markdown', '.txt']);
 
 export function getDocTypeByName(fileName) {
   const lower = String(fileName || '').toLowerCase();
   if (lower.endsWith('.pdf')) return 'pdf';
+  if (lower.endsWith('.epub')) return 'epub';
   if (lower.endsWith('.docx')) return 'docx';
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'md';
   if (lower.endsWith('.txt')) return 'txt';
@@ -17,7 +19,7 @@ export function getDocTypeByName(fileName) {
 }
 
 export function stripDocExt(name) {
-  return String(name || '').replace(/\.(?:pdf|docx|md|markdown|txt)$/i, '');
+  return String(name || '').replace(/\.(?:pdf|epub|docx|md|markdown|txt)$/i, '');
 }
 
 function escapeHtml(str) {
@@ -230,4 +232,113 @@ export async function parseDocxBytes(arrayBuffer) {
   }
 
   return { docType: 'docx', ...paginateBlocks(blocks) };
+}
+
+function resolveZipRelativePath(baseDir, href) {
+  const cleanHref = decodeURIComponent(String(href || '').split('#')[0].split('?')[0]);
+  const combined = baseDir ? `${baseDir}/${cleanHref}` : cleanHref;
+  const parts = combined.split('/');
+  const out = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') out.pop();
+    else out.push(part);
+  }
+  return out.join('/');
+}
+
+export async function parseEpubBytes(arrayBuffer) {
+  const zip = await JSZip.loadAsync(arrayBuffer);
+  const containerEntry = zip.file('META-INF/container.xml');
+  if (!containerEntry) throw new Error('EPUB 缺少 container.xml');
+  const containerXml = await containerEntry.async('string');
+  const rootMatch = containerXml.match(/full-path=["']([^"']+)["']/i);
+  if (!rootMatch) throw new Error('EPUB 无法定位 OPF 清单');
+
+  const opfPath = rootMatch[1];
+  const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
+  const opfEntry = zip.file(opfPath);
+  if (!opfEntry) throw new Error('EPUB OPF 文件不存在');
+  const opfXml = await opfEntry.async('string');
+
+  const manifest = new Map();
+  const itemRe = /<item\b([^>]+?)\/?\s*>/gi;
+  let im;
+  while ((im = itemRe.exec(opfXml)) !== null) {
+    const attrs = im[1];
+    const idM = attrs.match(/\bid=["']([^"']+)["']/i);
+    const hrefM = attrs.match(/\bhref=["']([^"']+)["']/i);
+    const typeM = attrs.match(/\bmedia-type=["']([^"']+)["']/i);
+    if (idM && hrefM) {
+      manifest.set(idM[1], {
+        href: hrefM[1],
+        mediaType: (typeM ? typeM[1] : '').toLowerCase(),
+      });
+    }
+  }
+
+  const spineHrefs = [];
+  const spineRe = /<itemref\b([^>]+?)\/?\s*>/gi;
+  let sm;
+  while ((sm = spineRe.exec(opfXml)) !== null) {
+    const idrefM = sm[1].match(/\bidref=["']([^"']+)["']/i);
+    if (!idrefM) continue;
+    const item = manifest.get(idrefM[1]);
+    if (item && (!item.mediaType || item.mediaType.includes('html') || item.mediaType.includes('xml'))) {
+      spineHrefs.push(item.href);
+    }
+  }
+
+  const blocks = [];
+  for (const href of spineHrefs) {
+    const fullZipPath = resolveZipRelativePath(opfDir, href);
+    const entry = zip.file(fullZipPath) || zip.file(decodeURIComponent(fullZipPath));
+    if (!entry) continue;
+    let rawHtml = await entry.async('string');
+    const bodyMatch = rawHtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+    let body = bodyMatch ? bodyMatch[1] : rawHtml;
+    body = body
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<(script|style|svg|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+
+    const blockRe = /<(h[1-6]|p|li|pre|blockquote)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+    let bm;
+    let chapterHasBlock = false;
+    while ((bm = blockRe.exec(body)) !== null) {
+      const tag = bm[1].toLowerCase();
+      const inner = bm[2].replace(/<img\b[^>]*>/gi, '');
+      const plain = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' '))
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!plain) continue;
+      chapterHasBlock = true;
+      if (tag.startsWith('h')) {
+        const level = Number(tag.slice(1)) || 1;
+        blocks.push({
+          html: `<${tag}>${escapeHtml(plain)}</${tag}>`,
+          plainText: plain,
+          headingTitle: plain,
+          headingLevel: level,
+        });
+      } else if (tag === 'pre') {
+        blocks.push({ html: `<pre>${escapeHtml(plain)}</pre>`, plainText: plain, isCode: true });
+      } else if (tag === 'li') {
+        blocks.push({ html: `<p class="doc-li">• ${escapeHtml(plain)}</p>`, plainText: plain });
+      } else {
+        blocks.push({ html: `<p>${escapeHtml(plain)}</p>`, plainText: plain });
+      }
+    }
+
+    if (!chapterHasBlock) {
+      const fallbackLines = decodeHtmlEntities(body.replace(/<br\s*\/?>/gi, '\n').replace(/<\/div>/gi, '\n').replace(/<[^>]+>/g, ' '))
+        .split(/\r?\n/)
+        .map((s) => s.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      for (const l of fallbackLines) {
+        blocks.push({ html: `<p>${escapeHtml(l)}</p>`, plainText: l });
+      }
+    }
+  }
+
+  return { docType: 'epub', ...paginateBlocks(blocks) };
 }

@@ -1122,3 +1122,69 @@ html, body {
   .btn-back span { display: none; }
   .btn-back { padding: 0 4px !important; }
 }
+
+/* Pronunciation Dict, A-B Loop Highlight & LAN Sync List */
+.sentence-item.loop-in-range {
+  border-left: 3px solid var(--warning);
+  background: var(--warning-soft);
+}
+
+.loop-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--warning);
+  color: #fff;
+  vertical-align: middle;
+}
+
+.dict-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 10px;
+}
+
+.dict-add-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.dict-arrow {
+  color: var(--text-faint);
+  font-weight: 600;
+}
+
+.dict-list {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dict-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 13px;
+}
+
+.dict-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dict-from { font-weight: 600; color: var(--text); }
+.dict-to { color: var(--accent); }

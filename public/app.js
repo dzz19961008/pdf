@@ -48,6 +48,20 @@ const state = {
   autoNextPage: true,
   autoNextBook: true,
   desktopSubtitle: false,
+  globalHotkeys: true,
+  readerFontSize: 15,
+  readerLineHeight: 1.72,
+  pronunciationDict: [
+    { from: 'k8s', to: 'Kubernetes', enabled: true },
+    { from: 'RAG', to: 'R A G', enabled: true },
+    { from: 'SQL', to: 'S Q L', enabled: true },
+    { from: 'Nginx', to: 'engine x', enabled: true },
+  ],
+  loopMode: 'off', // 'off' | 'single' | 'ab'
+  loopA: -1,
+  loopB: -1,
+  loopTargetCount: 0, // 0 = infinite
+  loopDoneCount: 0,
 
   // Page text cache: key -> { paragraphs, flat }
   pageTextCache: new Map(),
@@ -156,8 +170,10 @@ const els = {
   drawerBookmarkCount: document.getElementById('drawerBookmarkCount'),
   themeBtn: document.getElementById('themeBtn'),
   themeIconSun: document.getElementById('themeIconSun'),
+  themeIconSepia: document.getElementById('themeIconSepia'),
   themeIconMoon: document.getElementById('themeIconMoon'),
   shortcutsBtn: document.getElementById('shortcutsBtn'),
+  lanSyncBtn: document.getElementById('lanSyncBtn'),
 
   emptyState: document.getElementById('emptyState'),
   dropzone: document.getElementById('dropzone'),
@@ -222,6 +238,13 @@ const els = {
   skipMetaToggle: document.getElementById('skipMetaToggle'),
   skipCodeToggle: document.getElementById('skipCodeToggle'),
   smartJoinToggle: document.getElementById('smartJoinToggle'),
+  globalHotkeyToggle: document.getElementById('globalHotkeyToggle'),
+  textFontDownBtn: document.getElementById('textFontDownBtn'),
+  textFontUpBtn: document.getElementById('textFontUpBtn'),
+  textFontSizeLabel: document.getElementById('textFontSizeLabel'),
+  lineHeightGroup: document.getElementById('lineHeightGroup'),
+  openPronDictBtn: document.getElementById('openPronDictBtn'),
+  pronDictCount: document.getElementById('pronDictCount'),
   autoScrollToggle: document.getElementById('autoScrollToggle'),
   copyTextBtn: document.getElementById('copyTextBtn'),
   textContainer: document.getElementById('textContainer'),
@@ -279,6 +302,27 @@ const els = {
   sleepTimerLabel: document.getElementById('sleepTimerLabel'),
   sleepPopover: document.getElementById('sleepPopover'),
   desktopSubtitleBtn: document.getElementById('desktopSubtitleBtn'),
+  loopBtn: document.getElementById('loopBtn'),
+  loopBtnLabel: document.getElementById('loopBtnLabel'),
+  loopPopover: document.getElementById('loopPopover'),
+
+  pronDictModal: document.getElementById('pronDictModal'),
+  closePronDictBtn: document.getElementById('closePronDictBtn'),
+  pronFromInput: document.getElementById('pronFromInput'),
+  pronToInput: document.getElementById('pronToInput'),
+  pronAddBtn: document.getElementById('pronAddBtn'),
+  pronDictList: document.getElementById('pronDictList'),
+  pronResetBtn: document.getElementById('pronResetBtn'),
+  pronDoneBtn: document.getElementById('pronDoneBtn'),
+
+  lanSyncModal: document.getElementById('lanSyncModal'),
+  closeLanSyncBtn: document.getElementById('closeLanSyncBtn'),
+  lanQrBox: document.getElementById('lanQrBox'),
+  lanIpSwitchRow: document.getElementById('lanIpSwitchRow'),
+  lanIpSelect: document.getElementById('lanIpSelect'),
+  lanShortCode: document.getElementById('lanShortCode'),
+  copyLanCodeBtn: document.getElementById('copyLanCodeBtn'),
+  lanSyncStatus: document.getElementById('lanSyncStatus'),
 
   exportModal: document.getElementById('exportModal'),
   closeExportModalBtn: document.getElementById('closeExportModalBtn'),
@@ -323,13 +367,25 @@ function loadPrefs() {
     if (prefs.selectedEdgeVoice) state.selectedEdgeVoice = prefs.selectedEdgeVoice;
     if (prefs.selectedOfflineVoice) state.selectedOfflineVoice = prefs.selectedOfflineVoice;
     if (prefs.selectedBrowserVoiceURI) state.selectedBrowserVoiceURI = prefs.selectedBrowserVoiceURI;
-    if (prefs.theme === 'dark') applyTheme('dark', false);
+    if (prefs.theme === 'dark' || prefs.theme === 'sepia' || prefs.theme === 'light') {
+      applyTheme(prefs.theme, false);
+    }
     if (typeof prefs.skipUrls === 'boolean') state.skipUrls = prefs.skipUrls;
     if (typeof prefs.skipHeaderFooter === 'boolean') state.skipHeaderFooter = prefs.skipHeaderFooter;
     if (typeof prefs.skipMeta === 'boolean') state.skipMeta = prefs.skipMeta;
     if (typeof prefs.skipCode === 'boolean') state.skipCode = prefs.skipCode;
     if (typeof prefs.smartJoin === 'boolean') state.smartJoin = prefs.smartJoin;
     if (typeof prefs.autoNextBook === 'boolean') state.autoNextBook = prefs.autoNextBook;
+    if (typeof prefs.globalHotkeys === 'boolean') state.globalHotkeys = prefs.globalHotkeys;
+    if (typeof prefs.readerFontSize === 'number' && prefs.readerFontSize >= 12 && prefs.readerFontSize <= 26) {
+      state.readerFontSize = prefs.readerFontSize;
+    }
+    if (typeof prefs.readerLineHeight === 'number' && prefs.readerLineHeight >= 1.3 && prefs.readerLineHeight <= 2.4) {
+      state.readerLineHeight = prefs.readerLineHeight;
+    }
+    if (Array.isArray(prefs.pronunciationDict)) {
+      state.pronunciationDict = prefs.pronunciationDict;
+    }
     if (typeof prefs.shelfSort === 'string') state.shelfSort = prefs.shelfSort;
   } catch {
     // ignore storage errors
@@ -354,6 +410,10 @@ function savePrefs() {
         skipCode: state.skipCode,
         smartJoin: state.smartJoin,
         autoNextBook: state.autoNextBook,
+        globalHotkeys: state.globalHotkeys,
+        readerFontSize: state.readerFontSize,
+        readerLineHeight: state.readerLineHeight,
+        pronunciationDict: state.pronunciationDict,
         shelfSort: state.shelfSort,
       })
     );
@@ -363,10 +423,23 @@ function savePrefs() {
 }
 
 function applyTheme(theme, persist = true) {
-  document.documentElement.dataset.theme = theme;
-  const isDark = theme === 'dark';
-  els.themeIconSun.classList.toggle('hidden', isDark);
-  els.themeIconMoon.classList.toggle('hidden', !isDark);
+  const valid = theme === 'dark' || theme === 'sepia' ? theme : 'light';
+  document.documentElement.dataset.theme = valid;
+  els.themeIconSun.classList.toggle('hidden', valid !== 'light');
+  els.themeIconSepia.classList.toggle('hidden', valid !== 'sepia');
+  els.themeIconMoon.classList.toggle('hidden', valid !== 'dark');
+  const label = valid === 'light' ? '浅色' : valid === 'sepia' ? '护眼暖黄' : '深色';
+  els.themeBtn.title = `当前：${label}（点击切换浅色 / 护眼暖黄 / 深色）`;
+  if (persist) savePrefs();
+}
+
+function applyReaderTypography(persist = true) {
+  els.sentenceList.style.setProperty('--reader-font-size', `${state.readerFontSize}px`);
+  els.sentenceList.style.setProperty('--reader-line-height', String(state.readerLineHeight));
+  els.textFontSizeLabel.textContent = `${state.readerFontSize}px`;
+  els.lineHeightGroup.querySelectorAll('.lh-opt').forEach((btn) => {
+    btn.classList.toggle('active', Math.abs(Number(btn.dataset.lh) - state.readerLineHeight) < 0.05);
+  });
   if (persist) savePrefs();
 }
 
@@ -498,8 +571,38 @@ function analyzeSentence(item) {
   return { spoken: working, skipReason: '' };
 }
 
+const DEFAULT_PRON_DICT = [
+  { from: 'k8s', to: 'Kubernetes', enabled: true },
+  { from: 'RAG', to: 'R A G', enabled: true },
+  { from: 'SQL', to: 'S Q L', enabled: true },
+  { from: 'Nginx', to: 'engine x', enabled: true },
+  { from: 'GitHub', to: 'Git Hub', enabled: true },
+];
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function applyPronunciationDict(text) {
+  if (!text || !Array.isArray(state.pronunciationDict) || state.pronunciationDict.length === 0) {
+    return text;
+  }
+  let out = text;
+  for (const rule of state.pronunciationDict) {
+    if (!rule || rule.enabled === false || !rule.from || !rule.to) continue;
+    const isAsciiWord = /^[A-Za-z0-9_.-]+$/.test(rule.from);
+    const re = new RegExp(
+      isAsciiWord ? `(?<![A-Za-z0-9])${escapeRegExp(rule.from)}(?![A-Za-z0-9])` : escapeRegExp(rule.from),
+      isAsciiWord ? 'gi' : 'g'
+    );
+    out = out.replace(re, rule.to);
+  }
+  return out;
+}
+
 function getSpokenText(item) {
-  return analyzeSentence(item).spoken;
+  const base = analyzeSentence(item).spoken;
+  return base ? applyPronunciationDict(base) : '';
 }
 
 const SKIP_REASON_LABELS = {
@@ -2378,13 +2481,13 @@ function syncDesktopSubtitle(forceOpen = false) {
   const curItem = pageData.flat[idx];
   let nextText = '';
   for (let i = idx + 1; i < pageData.flat.length; i++) {
-    const sp = getSpokenText(pageData.flat[i]);
-    if (sp) {
-      nextText = sp;
+    const rawSp = analyzeSentence(pageData.flat[i]).spoken;
+    if (rawSp) {
+      nextText = rawSp;
       break;
     }
   }
-  const currentText = curItem ? (getSpokenText(curItem) || curItem.text) : '请打开文档并开始朗读';
+  const currentText = curItem ? (analyzeSentence(curItem).spoken || curItem.text) : '请打开文档并开始朗读';
   const bookLabel = state.fileName ? stripDocExt(state.fileName) : '文档语音朗读';
   const meta =
     state.mode !== 'empty'
@@ -2417,6 +2520,185 @@ function toggleDesktopSubtitle() {
     showToast('已关闭桌面字幕', 1500);
   }
 }
+// ================= Pronunciation Dict, A-B Loop & LAN Sync =================
+function updatePronDictBadge() {
+  const enabledCount = (state.pronunciationDict || []).filter((r) => r.enabled !== false && r.from && r.to).length;
+  els.pronDictCount.textContent = String(enabledCount);
+}
+
+async function syncPronDictToServer() {
+  savePrefs();
+  updatePronDictBadge();
+  try {
+    await fetch('/api/pronunciation-dict', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rules: state.pronunciationDict }),
+    });
+  } catch {}
+}
+
+async function loadPronDictFromServer() {
+  try {
+    const res = await fetch('/api/pronunciation-dict');
+    const data = await res.json();
+    if (Array.isArray(data?.rules)) {
+      state.pronunciationDict = data.rules;
+      savePrefs();
+    } else {
+      await syncPronDictToServer();
+    }
+  } catch {}
+  updatePronDictBadge();
+}
+
+function renderPronDictList() {
+  els.pronDictList.innerHTML = '';
+  if (!state.pronunciationDict.length) {
+    els.pronDictList.innerHTML = '<div class="drawer-empty">暂无替读规则，在上方输入原文词与替读发音即可添加。</div>';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  state.pronunciationDict.forEach((rule, idx) => {
+    const row = document.createElement('div');
+    row.className = 'dict-row';
+    const main = document.createElement('label');
+    main.className = 'dict-row-main';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = rule.enabled !== false;
+    cb.addEventListener('change', () => {
+      state.pronunciationDict[idx].enabled = cb.checked;
+      syncPronDictToServer();
+    });
+    const fromSp = document.createElement('span');
+    fromSp.className = 'dict-from';
+    fromSp.textContent = rule.from;
+    const arr = document.createElement('span');
+    arr.className = 'dict-arrow';
+    arr.textContent = '→';
+    const toSp = document.createElement('span');
+    toSp.className = 'dict-to';
+    toSp.textContent = rule.to;
+    main.append(cb, fromSp, arr, toSp);
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'btn btn-sm btn-ghost';
+    del.textContent = '删除';
+    del.addEventListener('click', () => {
+      state.pronunciationDict.splice(idx, 1);
+      syncPronDictToServer();
+      renderPronDictList();
+    });
+
+    row.append(main, del);
+    frag.appendChild(row);
+  });
+  els.pronDictList.appendChild(frag);
+}
+
+function updateLoopUI() {
+  if (state.loopMode === 'off') {
+    els.loopBtn.classList.remove('active');
+    els.loopBtnLabel.textContent = '复读';
+  } else if (state.loopMode === 'single') {
+    els.loopBtn.classList.add('active');
+    els.loopBtnLabel.textContent = state.loopTargetCount > 0 ? `单句×${state.loopTargetCount}` : '单句∞';
+  } else if (state.loopMode === 'ab') {
+    els.loopBtn.classList.add('active');
+    const tag = state.loopB >= state.loopA ? `A-B${state.loopTargetCount > 0 ? `×${state.loopTargetCount}` : '∞'}` : '待设B';
+    els.loopBtnLabel.textContent = tag;
+  }
+  highlightActiveSentence(false);
+}
+
+function resetLoopOnPageChange() {
+  if (state.loopMode === 'ab') {
+    state.loopMode = 'off';
+    state.loopA = -1;
+    state.loopB = -1;
+    state.loopDoneCount = 0;
+    updateLoopUI();
+  } else {
+    state.loopDoneCount = 0;
+  }
+}
+
+function handleLoopAction(action) {
+  const curIdx = state.activeSentenceIndex >= 0 ? state.activeSentenceIndex : 0;
+  if (action === 'off') {
+    state.loopMode = 'off';
+    state.loopA = -1;
+    state.loopB = -1;
+    state.loopTargetCount = 0;
+    state.loopDoneCount = 0;
+    showToast('已关闭循环复读', 1400);
+  } else if (action === 'single-0' || action === 'single-3') {
+    state.loopMode = 'single';
+    state.loopA = -1;
+    state.loopB = -1;
+    state.loopTargetCount = action === 'single-3' ? 3 : 0;
+    state.loopDoneCount = 0;
+    showToast(action === 'single-3' ? '已开启单句循环 3 遍' : '已开启单句无限循环', 1800);
+  } else if (action === 'set-a') {
+    state.loopMode = 'ab';
+    state.loopA = curIdx;
+    state.loopB = -1;
+    state.loopDoneCount = 0;
+    showToast(`已设第 ${curIdx + 1} 句为 A 点，请点到结尾句再设 B 点`, 2400);
+  } else if (action === 'set-b-0' || action === 'set-b-3') {
+    const a = state.loopA >= 0 ? state.loopA : curIdx;
+    state.loopMode = 'ab';
+    state.loopA = Math.min(a, curIdx);
+    state.loopB = Math.max(a, curIdx);
+    state.loopTargetCount = action === 'set-b-3' ? 3 : 0;
+    state.loopDoneCount = 0;
+    showToast(`已开启 A-B 复读：第 ${state.loopA + 1}–${state.loopB + 1} 句`, 2200);
+    if (state.isPlaying) playFromSentence(state.loopA);
+  }
+  updateLoopUI();
+}
+
+async function openLanSyncModal(preferredIp = '') {
+  els.lanSyncModal.classList.remove('hidden');
+  els.lanQrBox.textContent = '正在启动局域网同步服务...';
+  els.lanShortCode.textContent = '--';
+  try {
+    const res = await fetch('/api/lan-sync/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: preferredIp }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '启动失败');
+    els.lanQrBox.innerHTML = data.qrSvg;
+    els.lanShortCode.textContent = data.shortCode;
+    els.lanSyncStatus.textContent = `监听端口 ${data.port} · 关闭弹窗后自动停止共享`;
+
+    if (Array.isArray(data.ips) && data.ips.length > 1) {
+      els.lanIpSwitchRow.classList.remove('hidden');
+      els.lanIpSelect.innerHTML = '';
+      for (const item of data.ips) {
+        const opt = document.createElement('option');
+        opt.value = item.address;
+        opt.textContent = `${item.address} (${item.name})`;
+        if (item.address === data.ip) opt.selected = true;
+        els.lanIpSelect.appendChild(opt);
+      }
+    } else {
+      els.lanIpSwitchRow.classList.add('hidden');
+    }
+  } catch (err) {
+    els.lanQrBox.textContent = '启动失败：' + (err?.message || '未知错误');
+  }
+}
+
+async function closeLanSyncModal() {
+  els.lanSyncModal.classList.add('hidden');
+  try { await fetch('/api/lan-sync/stop', { method: 'POST' }); } catch {}
+}
+
 // ================= Sleep Timer =================
 function setSleepTimer(option) {
   clearInterval(state.sleepInterval);
@@ -2579,6 +2861,7 @@ async function openPage(
   if (resetSentence) {
     state.activeSentenceIndex = -1;
   }
+  resetLoopOnPageChange();
 
   const [, structured] = await Promise.all([
     renderPdfPage(clamped),
@@ -2688,6 +2971,27 @@ function highlightActiveSentence(scrollIntoView = true) {
     const idx = Number(el.dataset.index);
     el.classList.toggle('active', idx === state.activeSentenceIndex);
     el.classList.toggle('spoken', state.activeSentenceIndex >= 0 && idx < state.activeSentenceIndex);
+
+    const inAb =
+      state.loopMode === 'ab' &&
+      state.loopA >= 0 &&
+      (state.loopB >= state.loopA ? idx >= state.loopA && idx <= state.loopB : idx === state.loopA);
+    el.classList.toggle('loop-in-range', inAb);
+    el.querySelectorAll('.loop-badge').forEach((b) => b.remove());
+    if (state.loopMode === 'ab') {
+      if (idx === state.loopA) {
+        const b = document.createElement('span');
+        b.className = 'loop-badge';
+        b.textContent = 'A';
+        el.appendChild(b);
+      }
+      if (idx === state.loopB && state.loopB >= state.loopA) {
+        const b = document.createElement('span');
+        b.className = 'loop-badge';
+        b.textContent = 'B';
+        el.appendChild(b);
+      }
+    }
   });
 
   if (scrollIntoView && state.autoScroll && state.activeSentenceIndex >= 0) {
@@ -3160,6 +3464,37 @@ function togglePlayPause() {
 function advanceToNextSentence(token) {
   if (token !== state.playToken) return;
   const pageData = getCurrentPageData();
+
+  // Single-sentence repeat loop
+  if (state.loopMode === 'single' && state.activeSentenceIndex >= 0) {
+    state.loopDoneCount += 1;
+    if (state.loopTargetCount === 0 || state.loopDoneCount < state.loopTargetCount) {
+      playFromSentence(state.activeSentenceIndex);
+      return;
+    }
+    state.loopDoneCount = 0;
+  }
+
+  // A-B range repeat loop
+  if (
+    state.loopMode === 'ab' &&
+    state.loopA >= 0 &&
+    state.loopB >= state.loopA &&
+    state.activeSentenceIndex >= state.loopB
+  ) {
+    state.loopDoneCount += 1;
+    if (state.loopTargetCount === 0 || state.loopDoneCount < state.loopTargetCount) {
+      playFromSentence(state.loopA);
+      return;
+    }
+    state.loopDoneCount = 0;
+    state.loopMode = 'off';
+    state.loopA = -1;
+    state.loopB = -1;
+    updateLoopUI();
+    showToast('A-B 区间复读已完成指定遍数，继续向后朗读', 2000);
+  }
+
   const nextIndex = state.activeSentenceIndex + 1;
 
   if (nextIndex < pageData.flat.length) {
@@ -3194,7 +3529,7 @@ function advanceToNextSentence(token) {
 
     if (nextBook && nextBook.fileExists) {
       showToast(
-        `《${state.fileName.replace(/\.(?:pdf|docx|md|markdown|txt)$/i, '')}》已读完，自动连播下一本...`,
+        `《${state.fileName.replace(/\.(?:pdf|epub|docx|md|markdown|txt)$/i, '')}》已读完，自动连播下一本...`,
         3500
       );
       switchAdjacentBook(1, { autoPlay: true });
@@ -3401,7 +3736,7 @@ async function goBackHome() {
 }
 
 function stripDocExt(name) {
-  return String(name || '').replace(/\.(?:pdf|docx|md|markdown|txt)$/i, '');
+  return String(name || '').replace(/\.(?:pdf|epub|docx|md|markdown|txt)$/i, '');
 }
 
 async function loadPdfFromArrayBuffer(
@@ -3644,7 +3979,7 @@ async function openNativePdfPicker() {
     const res = await fetch('/api/dialog/open-pdf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: '选择要朗读的文档 (PDF / Word / MD / TXT)' }),
+      body: JSON.stringify({ title: '选择要朗读的文档 (PDF / EPUB / Word / MD / TXT)' }),
     });
     if (!res.ok) {
       els.fileInput.click();
@@ -3686,12 +4021,12 @@ async function openFromHistoryItem(item) {
   }
 }
 
-const SUPPORTED_DROP_RE = /\.(?:pdf|docx|md|markdown|txt)$/i;
+const SUPPORTED_DROP_RE = /\.(?:pdf|epub|docx|md|markdown|txt)$/i;
 
 async function loadDroppedPdfFile(file) {
   if (!file) return;
   if (!SUPPORTED_DROP_RE.test(file.name)) {
-    showToast('暂不支持此格式，请拖入 PDF、Word (.docx)、Markdown (.md) 或 TXT 文件', 3500);
+    showToast('暂不支持此格式，请拖入 PDF、EPUB、Word (.docx)、Markdown (.md) 或 TXT 文件', 3500);
     return;
   }
 
@@ -3937,6 +4272,7 @@ function closeAllPopovers() {
   els.filterPopover.classList.add('hidden');
   els.filterMenuBtn.setAttribute('aria-expanded', 'false');
   els.sleepPopover.classList.add('hidden');
+  els.loopPopover.classList.add('hidden');
 }
 
 function bindEvents() {
@@ -4115,6 +4451,107 @@ function bindEvents() {
   // Desktop floating subtitle toggle
   els.desktopSubtitleBtn.addEventListener('click', toggleDesktopSubtitle);
 
+  // A-B / single loop popover
+  els.loopBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isHidden = els.loopPopover.classList.contains('hidden');
+    closeAllPopovers();
+    if (isHidden) els.loopPopover.classList.remove('hidden');
+  });
+  els.loopPopover.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const btn = e.target.closest('.popover-action');
+    if (!btn) return;
+    handleLoopAction(btn.dataset.loop);
+    closeAllPopovers();
+  });
+
+  // Typography & Pronunciation Dictionary & Global Hotkey
+  els.textFontDownBtn.addEventListener('click', () => {
+    state.readerFontSize = Math.max(12, state.readerFontSize - 1);
+    applyReaderTypography();
+  });
+  els.textFontUpBtn.addEventListener('click', () => {
+    state.readerFontSize = Math.min(26, state.readerFontSize + 1);
+    applyReaderTypography();
+  });
+  els.lineHeightGroup.addEventListener('click', (e) => {
+    const btn = e.target.closest('.lh-opt');
+    if (!btn) return;
+    state.readerLineHeight = Number(btn.dataset.lh) || 1.72;
+    applyReaderTypography();
+  });
+  els.globalHotkeyToggle.addEventListener('change', async () => {
+    state.globalHotkeys = els.globalHotkeyToggle.checked;
+    savePrefs();
+    try {
+      await fetch('/api/hotkeys/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: state.globalHotkeys }),
+      });
+      showToast(state.globalHotkeys ? '已开启全局快捷键 (Alt+空格 / ← / →)' : '已关闭全局快捷键', 1800);
+    } catch {}
+  });
+  els.openPronDictBtn.addEventListener('click', () => {
+    closeAllPopovers();
+    renderPronDictList();
+    els.pronDictModal.classList.remove('hidden');
+  });
+  const closePronModal = () => els.pronDictModal.classList.add('hidden');
+  els.closePronDictBtn.addEventListener('click', closePronModal);
+  els.pronDoneBtn.addEventListener('click', closePronModal);
+  els.pronDictModal.addEventListener('click', (e) => {
+    if (e.target === els.pronDictModal) closePronModal();
+  });
+  const addPronRule = () => {
+    const from = els.pronFromInput.value.trim();
+    const to = els.pronToInput.value.trim();
+    if (!from || !to) {
+      showToast('请输入原文词和替读发音', 1600);
+      return;
+    }
+    const existingIdx = state.pronunciationDict.findIndex((r) => r.from.toLowerCase() === from.toLowerCase());
+    if (existingIdx >= 0) {
+      state.pronunciationDict[existingIdx] = { from, to, enabled: true };
+    } else {
+      state.pronunciationDict.unshift({ from, to, enabled: true });
+    }
+    els.pronFromInput.value = '';
+    els.pronToInput.value = '';
+    syncPronDictToServer();
+    renderPronDictList();
+    showToast(`已添加替读：${from} → ${to}`, 1600);
+  };
+  els.pronAddBtn.addEventListener('click', addPronRule);
+  els.pronToInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); addPronRule(); }
+  });
+  els.pronResetBtn.addEventListener('click', () => {
+    state.pronunciationDict = DEFAULT_PRON_DICT.map((r) => ({ ...r }));
+    syncPronDictToServer();
+    renderPronDictList();
+    showToast('已恢复常用技术词替读预设', 1600);
+  });
+
+  // LAN Sync Modal
+  els.lanSyncBtn.addEventListener('click', () => openLanSyncModal());
+  els.closeLanSyncBtn.addEventListener('click', closeLanSyncModal);
+  els.lanSyncModal.addEventListener('click', (e) => {
+    if (e.target === els.lanSyncModal) closeLanSyncModal();
+  });
+  els.lanIpSelect.addEventListener('change', (e) => openLanSyncModal(e.target.value));
+  els.copyLanCodeBtn.addEventListener('click', async () => {
+    const code = els.lanShortCode.textContent;
+    if (!code || code === '--') return;
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast('已复制局域网同步短码', 1600);
+    } catch {
+      showToast('请手动选中短码复制');
+    }
+  });
+
   // Sleep timer popover
   els.sleepTimerBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -4182,10 +4619,12 @@ function bindEvents() {
     }
   });
 
-  // Theme & Shortcuts
+  // Theme & Shortcuts (3-way cycle: light -> sepia -> dark)
   els.themeBtn.addEventListener('click', () => {
-    const cur = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    applyTheme(cur);
+    const cur = document.documentElement.dataset.theme || 'light';
+    const next = cur === 'light' ? 'sepia' : cur === 'sepia' ? 'dark' : 'light';
+    applyTheme(next);
+    showToast(`已切换：${next === 'light' ? '浅色' : next === 'sepia' ? '护眼暖黄' : '深色'}主题`, 1300);
   });
   els.shortcutsBtn.addEventListener('click', () => els.shortcutsModal.classList.remove('hidden'));
   els.closeShortcutsBtn.addEventListener('click', () => els.shortcutsModal.classList.add('hidden'));
@@ -4371,10 +4810,24 @@ function bindEvents() {
     resizeTimer = setTimeout(() => renderPdfPage(state.currentPage), 180);
   });
 
-  // Connect lifecycle SSE so desktop EXE exits cleanly when window closes
+  // Connect lifecycle SSE so desktop EXE exits cleanly & receives global hotkey / LAN sync events
   let lifecycleSource = null;
   try {
     lifecycleSource = new EventSource('/api/lifecycle');
+    lifecycleSource.addEventListener('hotkey', (ev) => {
+      try {
+        const msg = JSON.parse(ev.data || '{}');
+        if (state.mode === 'empty') return;
+        if (msg.action === 'toggle') togglePlayPause();
+        else if (msg.action === 'prev') els.prevSentBtn.click();
+        else if (msg.action === 'next') els.nextSentBtn.click();
+      } catch {}
+    });
+    lifecycleSource.addEventListener('sync-updated', () => {
+      loadHistoryBookshelf();
+      loadPronDictFromServer();
+      showToast('已收到手机端同步过来的阅读进度！', 2600);
+    });
   } catch {}
 
   window.addEventListener('beforeunload', () => {
@@ -4398,9 +4851,13 @@ async function init() {
   els.skipMetaToggle.checked = state.skipMeta;
   els.skipCodeToggle.checked = state.skipCode;
   els.smartJoinToggle.checked = state.smartJoin;
+  els.globalHotkeyToggle.checked = state.globalHotkeys;
   els.autoNextBookToggle.checked = state.autoNextBook;
   els.shelfSortSelect.value = state.shelfSort;
   updateFilterLabel();
+  applyReaderTypography(false);
+  updatePronDictBadge();
+  updateLoopUI();
   updateSpeedUI();
   setVolume(state.volume);
   updateSleepTimerUI();
@@ -4411,12 +4868,20 @@ async function init() {
   bindEvents();
   initPaneResizer();
 
+  if (state.globalHotkeys) {
+    fetch('/api/hotkeys/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    }).catch(() => {});
+  }
+
   if ('speechSynthesis' in window) {
     loadBrowserVoices();
     window.speechSynthesis.onvoiceschanged = loadBrowserVoices;
   }
 
-  await Promise.all([loadEdgeVoices(), loadOfflineNativeVoices(), loadHistoryBookshelf()]);
+  await Promise.all([loadEdgeVoices(), loadOfflineNativeVoices(), loadHistoryBookshelf(), loadPronDictFromServer()]);
   updatePlaybackControlsUI();
 }
 

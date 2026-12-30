@@ -12,6 +12,7 @@ import {
   getDocTypeByName,
   stripDocExt,
   parseDocxBytes,
+  parseEpubBytes,
   parseMarkdownBytes,
   parseTxtBytes,
 } from './doc-parser.js';
@@ -25,6 +26,8 @@ import {
   loadHistory,
   saveHistory,
   upsertHistoryItem,
+  loadBookmarksMap,
+  saveBookmarksMap,
   getDocBookmarks,
   toggleDocBookmark,
   deleteDocBookmark,
@@ -92,6 +95,19 @@ const state = {
   autoNextPage: true,
   autoNextBook: true,
   floatingSubtitle: false,
+  pronunciationDict: [
+    { from: 'k8s', to: 'Kubernetes', enabled: true },
+    { from: 'RAG', to: 'R A G', enabled: true },
+    { from: 'SQL', to: 'S Q L', enabled: true },
+    { from: 'Nginx', to: 'engine x', enabled: true },
+  ],
+  loopMode: 'off', // 'off' | 'single' | 'ab'
+  loopA: -1,
+  loopB: -1,
+  loopTargetCount: 0,
+  lastLanCode: '',
+  lanSession: null, // { host, token, manifest }
+  mp3Exporting: false,
 
   // Text & stats caches
   pageTextCache: new Map(),
@@ -276,6 +292,47 @@ const els = {
   skipMetaToggle: document.getElementById('skipMetaToggle'),
   skipCodeToggle: document.getElementById('skipCodeToggle'),
   smartJoinToggle: document.getElementById('smartJoinToggle'),
+  openLoopModalBtn: document.getElementById('openLoopModalBtn'),
+  loopSheetVal: document.getElementById('loopSheetVal'),
+  openPronDictBtn: document.getElementById('openPronDictBtn'),
+  pronDictSheetCount: document.getElementById('pronDictSheetCount'),
+  openExportMp3Btn: document.getElementById('openExportMp3Btn'),
+
+  pronDictModal: document.getElementById('pronDictModal'),
+  closePronDictBtn: document.getElementById('closePronDictBtn'),
+  pronFromInput: document.getElementById('pronFromInput'),
+  pronToInput: document.getElementById('pronToInput'),
+  pronAddBtn: document.getElementById('pronAddBtn'),
+  pronDictList: document.getElementById('pronDictList'),
+  pronResetBtn: document.getElementById('pronResetBtn'),
+  pronDoneBtn: document.getElementById('pronDoneBtn'),
+
+  loopModal: document.getElementById('loopModal'),
+  closeLoopModalBtn: document.getElementById('closeLoopModalBtn'),
+  loopOptions: document.getElementById('loopOptions'),
+
+  exportMp3Modal: document.getElementById('exportMp3Modal'),
+  closeExportMp3Btn: document.getElementById('closeExportMp3Btn'),
+  mp3CurPage: document.getElementById('mp3CurPage'),
+  mp3StartPage: document.getElementById('mp3StartPage'),
+  mp3EndPage: document.getElementById('mp3EndPage'),
+  mp3TotalPages: document.getElementById('mp3TotalPages'),
+  mp3ProgressBox: document.getElementById('mp3ProgressBox'),
+  mp3ProgressText: document.getElementById('mp3ProgressText'),
+  mp3ProgressPct: document.getElementById('mp3ProgressPct'),
+  mp3ProgressFill: document.getElementById('mp3ProgressFill'),
+  cancelExportMp3Btn: document.getElementById('cancelExportMp3Btn'),
+  startExportMp3Btn: document.getElementById('startExportMp3Btn'),
+
+  lanSyncBtn: document.getElementById('lanSyncBtn'),
+  lanSyncModal: document.getElementById('lanSyncModal'),
+  closeLanSyncBtn: document.getElementById('closeLanSyncBtn'),
+  lanCodeInput: document.getElementById('lanCodeInput'),
+  lanConnectBtn: document.getElementById('lanConnectBtn'),
+  lanSyncStatus: document.getElementById('lanSyncStatus'),
+  lanBookList: document.getElementById('lanBookList'),
+  lanPushOnlyBtn: document.getElementById('lanPushOnlyBtn'),
+  lanPullSelectedBtn: document.getElementById('lanPullSelectedBtn'),
 
   sleepModal: document.getElementById('sleepModal'),
   closeSleepModalBtn: document.getElementById('closeSleepModalBtn'),
@@ -350,6 +407,8 @@ function persistPrefs() {
     autoNextPage: state.autoNextPage,
     autoNextBook: state.autoNextBook,
     shelfSort: state.shelfSort,
+    pronunciationDict: state.pronunciationDict,
+    lastLanCode: state.lastLanCode,
   });
 }
 
@@ -476,8 +535,36 @@ function analyzeSentence(item) {
   return { spoken: working, skipReason: '' };
 }
 
+const DEFAULT_PRON_DICT = [
+  { from: 'k8s', to: 'Kubernetes', enabled: true },
+  { from: 'RAG', to: 'R A G', enabled: true },
+  { from: 'SQL', to: 'S Q L', enabled: true },
+  { from: 'Nginx', to: 'engine x', enabled: true },
+  { from: 'GitHub', to: 'Git Hub', enabled: true },
+];
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function applyPronunciationDict(text) {
+  if (!text || !Array.isArray(state.pronunciationDict) || !state.pronunciationDict.length) return text;
+  let out = text;
+  for (const rule of state.pronunciationDict) {
+    if (!rule || rule.enabled === false || !rule.from || !rule.to) continue;
+    const isAsciiWord = /^[A-Za-z0-9_.-]+$/.test(rule.from);
+    const re = new RegExp(
+      isAsciiWord ? `(?<![A-Za-z0-9])${escapeRegExp(rule.from)}(?![A-Za-z0-9])` : escapeRegExp(rule.from),
+      isAsciiWord ? 'gi' : 'g'
+    );
+    out = out.replace(re, rule.to);
+  }
+  return out;
+}
+
 function getSpokenText(item) {
-  return analyzeSentence(item).spoken;
+  const base = analyzeSentence(item).spoken;
+  return base ? applyPronunciationDict(base) : '';
 }
 
 const SKIP_LABELS = { url: '跳过网址', headerFooter: '跳过页眉/页码', meta: '跳过元信息', code: '跳过代码' };
@@ -988,11 +1075,51 @@ async function initNativeBridge() {
     els.floatingSubtitleBtn.classList.toggle('active', state.floatingSubtitle);
   });
 
+  BackgroundReader.addListener('exportProgress', (ev) => {
+    if (!ev) return;
+    if (ev.status === 'running') {
+      els.mp3ProgressPct.textContent = `${ev.percent || 0}%`;
+      els.mp3ProgressFill.style.width = `${ev.percent || 0}%`;
+      els.mp3ProgressText.textContent = `正在合成 (${ev.completed || 0}/${ev.total || 0} 段)...`;
+    } else if (ev.status === 'done') {
+      state.mp3Exporting = false;
+      els.mp3ProgressPct.textContent = '100%';
+      els.mp3ProgressFill.style.width = '100%';
+      els.mp3ProgressText.textContent = '导出成功！';
+      els.startExportMp3Btn.disabled = false;
+      showToast('MP3 音频导出成功！', 3000);
+      setTimeout(() => els.exportMp3Modal.classList.add('hidden'), 650);
+    } else if (ev.status === 'cancelled') {
+      state.mp3Exporting = false;
+      els.startExportMp3Btn.disabled = false;
+      els.mp3ProgressBox.classList.add('hidden');
+      showToast('已取消导出', 1600);
+    } else if (ev.status === 'error') {
+      state.mp3Exporting = false;
+      els.startExportMp3Btn.disabled = false;
+      els.mp3ProgressBox.classList.add('hidden');
+      showToast(`导出失败：${ev.error || '请检查网络'}`, 3800);
+    }
+  });
+
+  const handleLanDeepLink = (syncObj) => {
+    if (!syncObj?.host || !syncObj?.token) return;
+    const shortCode = `${syncObj.host}/${syncObj.token}`;
+    els.lanCodeInput.value = shortCode;
+    els.lanSyncModal.classList.remove('hidden');
+    connectLanServer(shortCode);
+  };
+  BackgroundReader.addListener('lanSyncDeepLink', handleLanDeepLink);
+
   BackgroundReader.addListener('externalDocument', openExternalPayload);
   try {
     const pending = await BackgroundReader.consumePendingExternalFile();
     if (pending?.hasFile && pending.file) {
       await openExternalPayload(pending.file);
+    }
+    const pendingSync = await BackgroundReader.consumePendingLanSync();
+    if (pendingSync?.hasSync && pendingSync.sync) {
+      handleLanDeepLink(pendingSync.sync);
     }
   } catch {}
 }
@@ -1004,13 +1131,14 @@ function buildSpeakableQueueForPage(startSentenceId = 0) {
   let foundStart = false;
 
   for (const item of pageData.flat) {
-    const spoken = getSpokenText(item);
-    if (!spoken) continue;
+    const baseClean = analyzeSentence(item).spoken;
+    if (!baseClean) continue;
+    const spoken = applyPronunciationDict(baseClean);
     if (!foundStart && item.id >= startSentenceId) {
       startQueueIdx = items.length;
       foundStart = true;
     }
-    items.push({ id: item.id, text: spoken });
+    items.push({ id: item.id, text: spoken, displayText: baseClean });
   }
   return { items, startQueueIdx };
 }
@@ -1196,6 +1324,12 @@ async function openPage(pageNum, { resetSentence = true, initialSentenceIndex = 
   els.textPaneTitle.textContent = `第 ${clamped} 页`;
 
   if (resetSentence) state.activeSentenceIndex = -1;
+  if (state.loopMode === 'ab' && prevPageNum !== clamped) {
+    state.loopMode = 'off';
+    state.loopA = -1;
+    state.loopB = -1;
+    syncLoopStateToNative();
+  }
 
   const needRenderPreview = state.viewMode === 'split' || state.viewMode === 'original';
   const structured = await extractPageText(clamped);
@@ -1292,6 +1426,26 @@ function highlightActiveSentence(scroll = true) {
     const idx = Number(el.dataset.index);
     el.classList.toggle('active', idx === state.activeSentenceIndex);
     el.classList.toggle('spoken', state.activeSentenceIndex >= 0 && idx < state.activeSentenceIndex);
+    const inAb =
+      state.loopMode === 'ab' &&
+      state.loopA >= 0 &&
+      (state.loopB >= state.loopA ? idx >= state.loopA && idx <= state.loopB : idx === state.loopA);
+    el.classList.toggle('loop-in-range', inAb);
+    el.querySelectorAll('.loop-badge').forEach((b) => b.remove());
+    if (state.loopMode === 'ab') {
+      if (idx === state.loopA) {
+        const b = document.createElement('span');
+        b.className = 'loop-badge';
+        b.textContent = 'A';
+        el.appendChild(b);
+      }
+      if (idx === state.loopB && state.loopB >= state.loopA) {
+        const b = document.createElement('span');
+        b.className = 'loop-badge';
+        b.textContent = 'B';
+        el.appendChild(b);
+      }
+    }
   });
   if (scroll && state.autoScroll && state.activeSentenceIndex >= 0) {
     const activeEl = els.sentenceList.querySelector(`.sentence-item[data-index="${state.activeSentenceIndex}"]`);
@@ -1651,9 +1805,11 @@ async function openDocumentSource({ arrayBuffer = null, streamUrl = '' }, meta, 
       const parsed =
         docType === 'docx'
           ? await parseDocxBytes(buf)
-          : docType === 'md'
-            ? parseMarkdownBytes(buf)
-            : parseTxtBytes(buf);
+          : docType === 'epub'
+            ? await parseEpubBytes(buf)
+            : docType === 'md'
+              ? parseMarkdownBytes(buf)
+              : parseTxtBytes(buf);
       state.richPages = parsed.pages || [];
       state.totalPages = Math.max(1, state.richPages.length);
       state.outlineItems = parsed.outline || [];
@@ -1733,7 +1889,7 @@ async function pickSingleDocument() {
     if (res.cancelled) return;
     const docType = getDocTypeByName(res.fileName);
     if (!docType) {
-      showToast('暂不支持此格式，请选择 PDF、Word(.docx)、Markdown(.md) 或 TXT', 3500);
+      showToast('暂不支持此格式，请选择 PDF、EPUB、Word(.docx)、Markdown(.md) 或 TXT', 3500);
       return;
     }
     const docId = computeDocId(res.fileName, res.fileSize || 0);
@@ -2090,6 +2246,213 @@ function openMoveCollectionModal(docIds, labelText) {
     els.moveColOptions.appendChild(btn);
   }
   els.moveCollectionModal.classList.remove('hidden');
+}
+
+// ================= Pron Dict, A-B Loop & LAN Sync Helpers =================
+function updatePronDictUI() {
+  const count = (state.pronunciationDict || []).filter((r) => r.enabled !== false && r.from && r.to).length;
+  if (els.pronDictSheetCount) els.pronDictSheetCount.textContent = `${count} 条 →`;
+}
+
+function renderPronDictList() {
+  els.pronDictList.innerHTML = '';
+  if (!state.pronunciationDict.length) {
+    els.pronDictList.innerHTML = '<div class="drawer-empty">暂无替读规则，在上方输入原文与替读发音添加。</div>';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  state.pronunciationDict.forEach((rule, idx) => {
+    const row = document.createElement('div');
+    row.className = 'dict-row';
+    const main = document.createElement('label');
+    main.className = 'dict-row-main';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = rule.enabled !== false;
+    cb.addEventListener('change', () => {
+      state.pronunciationDict[idx].enabled = cb.checked;
+      persistPrefs();
+      updatePronDictUI();
+    });
+    const fromSp = document.createElement('span');
+    fromSp.className = 'dict-from';
+    fromSp.textContent = rule.from;
+    const arr = document.createElement('span');
+    arr.className = 'dict-arrow';
+    arr.textContent = '→';
+    const toSp = document.createElement('span');
+    toSp.className = 'dict-to';
+    toSp.textContent = rule.to;
+    main.append(cb, fromSp, arr, toSp);
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'btn btn-sm btn-ghost';
+    del.textContent = '删除';
+    del.addEventListener('click', () => {
+      state.pronunciationDict.splice(idx, 1);
+      persistPrefs();
+      updatePronDictUI();
+      renderPronDictList();
+    });
+    row.append(main, del);
+    frag.appendChild(row);
+  });
+  els.pronDictList.appendChild(frag);
+}
+
+function syncLoopStateToNative() {
+  let label = '关闭 →';
+  if (state.loopMode === 'single') label = state.loopTargetCount > 0 ? `单句×${state.loopTargetCount}` : '单句∞';
+  else if (state.loopMode === 'ab') label = state.loopB >= state.loopA ? `A-B${state.loopTargetCount > 0 ? `×${state.loopTargetCount}` : '∞'}` : '待设B';
+  if (els.loopSheetVal) els.loopSheetVal.textContent = label;
+  highlightActiveSentence(false);
+  if (isNativeAndroid) {
+    BackgroundReader.setLoopMode({
+      mode: state.loopMode,
+      startId: state.loopA,
+      endId: state.loopB,
+      targetCount: state.loopTargetCount,
+    }).catch(() => {});
+  }
+}
+
+function parseLanCode(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  try {
+    if (/^https?:\/\//i.test(s) || /^docvoicereader:\/\//i.test(s)) {
+      const u = new URL(s);
+      const host = u.searchParams.get('host') || u.host;
+      const token = u.searchParams.get('token') || '';
+      if (host && token) return { host, token };
+    }
+  } catch {}
+  const parts = s.replace(/^https?:\/\//i, '').split('/');
+  if (parts.length >= 2 && parts[0].includes(':') && parts[1]) {
+    return { host: parts[0], token: parts[1].split('?')[0] };
+  }
+  return null;
+}
+
+function mergeLanManifestLocally(manifest) {
+  const cols = loadCollections();
+  for (const c of manifest.collections || []) {
+    if (c?.id && c?.name && !cols.some((x) => x.id === c.id)) {
+      cols.push({ id: c.id, name: c.name, createdAt: c.createdAt || Date.now() });
+    }
+  }
+  saveCollections(cols);
+
+  const hist = loadHistory();
+  let updatedCount = 0;
+  for (const pcBook of manifest.books || []) {
+    const idx = hist.findIndex(
+      (h) =>
+        h.docId === pcBook.docId ||
+        (String(h.fileName || '').toLowerCase() === String(pcBook.fileName || '').toLowerCase() &&
+          (!h.fileSize || !pcBook.fileSize || Number(h.fileSize) === Number(pcBook.fileSize)))
+    );
+    if (idx >= 0 && (pcBook.lastOpenedAt || 0) > (hist[idx].lastOpenedAt || 0)) {
+      hist[idx] = {
+        ...hist[idx],
+        currentPage: pcBook.currentPage || hist[idx].currentPage,
+        sentenceIndex: pcBook.sentenceIndex ?? hist[idx].sentenceIndex,
+        sentencePreview: pcBook.sentencePreview || hist[idx].sentencePreview,
+        totalPages: pcBook.totalPages || hist[idx].totalPages,
+        completed: typeof pcBook.completed === 'boolean' ? pcBook.completed : hist[idx].completed,
+        collectionId: pcBook.collectionId || hist[idx].collectionId,
+        lastOpenedAt: pcBook.lastOpenedAt,
+      };
+      updatedCount += 1;
+    }
+  }
+  if (updatedCount > 0) saveHistory(hist);
+
+  const bmMap = loadBookmarksMap();
+  for (const [docId, list] of Object.entries(manifest.bookmarks || {})) {
+    if (!Array.isArray(list)) continue;
+    const cur = Array.isArray(bmMap[docId]) ? bmMap[docId] : [];
+    for (const b of list) {
+      if (!cur.some((x) => x.page === b.page && x.sentenceIndex === b.sentenceIndex)) cur.push(b);
+    }
+    bmMap[docId] = cur;
+  }
+  saveBookmarksMap(bmMap);
+
+  if (Array.isArray(manifest.pronunciationDict) && manifest.pronunciationDict.length > 0) {
+    const byFrom = new Map((state.pronunciationDict || []).map((r) => [r.from, r]));
+    for (const r of manifest.pronunciationDict) {
+      if (r?.from && r?.to && !byFrom.has(r.from)) byFrom.set(r.from, r);
+    }
+    state.pronunciationDict = Array.from(byFrom.values());
+    persistPrefs();
+    updatePronDictUI();
+  }
+  reloadBookshelfData();
+  return updatedCount;
+}
+
+async function pushLocalProgressToPc(host, token) {
+  const res = await fetch(`http://${host}/lan/push-progress?token=${encodeURIComponent(token)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      history: loadHistory(),
+      collections: loadCollections(),
+      bookmarks: loadBookmarksMap(),
+      pronunciationDict: state.pronunciationDict,
+    }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+async function connectLanServer(rawCode) {
+  const parsed = parseLanCode(rawCode);
+  if (!parsed) {
+    showToast('短码格式不对，应类似 192.168.1.5:54321/a1b2c3d4', 3200);
+    return;
+  }
+  state.lastLanCode = `${parsed.host}/${parsed.token}`;
+  persistPrefs();
+  els.lanSyncStatus.textContent = '正在连接电脑端...';
+  els.lanBookList.innerHTML = '';
+  try {
+    const res = await fetch(`http://${parsed.host}/lan/manifest?token=${encodeURIComponent(parsed.token)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const manifest = await res.json();
+    state.lanSession = { host: parsed.host, token: parsed.token, manifest };
+
+    const downloadable = (manifest.books || []).filter((b) => b.fileExists && b.downloadUrl);
+    const localHist = loadHistory();
+    els.lanSyncStatus.textContent = `已连接电脑！电脑书架共 ${downloadable.length} 本可传文档。`;
+    els.lanPushOnlyBtn.classList.remove('hidden');
+    els.lanPullSelectedBtn.classList.toggle('hidden', downloadable.length === 0);
+
+    const frag = document.createDocumentFragment();
+    for (const b of downloadable) {
+      const alreadyOnPhone = localHist.some(
+        (h) => String(h.fileName || '').toLowerCase() === String(b.fileName || '').toLowerCase() && h.uri
+      );
+      const row = document.createElement('label');
+      row.className = 'dict-row';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'lan-book-cb';
+      cb.value = b.docId;
+      cb.checked = !alreadyOnPhone;
+      const info = document.createElement('span');
+      info.className = 'dict-row-main';
+      const sizeMb = b.fileSize > 0 ? `${(b.fileSize / 1024 / 1024).toFixed(1)}MB` : '';
+      info.textContent = `${b.fileName}${sizeMb ? ` (${sizeMb})` : ''}${alreadyOnPhone ? ' · 手机已有' : ''}`;
+      row.append(cb, info);
+      frag.appendChild(row);
+    }
+    els.lanBookList.appendChild(frag);
+  } catch {
+    els.lanSyncStatus.textContent = '连接失败：请确认电脑和手机在同一 Wi-Fi，且电脑端同步弹窗未关闭。';
+  }
 }
 
 // ================= Event Bindings & Init =================
@@ -2472,9 +2835,209 @@ function bindEvents() {
   els.confirmImportBtn.addEventListener('click', confirmFolderImport);
   document.querySelectorAll('input[name="importMode"]').forEach((r) => r.addEventListener('change', updateImportModalVisibility));
 
+  // Wire new Android modals
+  els.openPronDictBtn.addEventListener('click', () => {
+    els.filterModal.classList.add('hidden');
+    renderPronDictList();
+    els.pronDictModal.classList.remove('hidden');
+  });
+  const closePron = () => els.pronDictModal.classList.add('hidden');
+  els.closePronDictBtn.addEventListener('click', closePron);
+  els.pronDoneBtn.addEventListener('click', closePron);
+  els.pronDictModal.addEventListener('click', (e) => { if (e.target === els.pronDictModal) closePron(); });
+  els.pronAddBtn.addEventListener('click', () => {
+    const from = els.pronFromInput.value.trim();
+    const to = els.pronToInput.value.trim();
+    if (!from || !to) return showToast('请输入原文与替读发音');
+    const idx = state.pronunciationDict.findIndex((r) => r.from.toLowerCase() === from.toLowerCase());
+    if (idx >= 0) state.pronunciationDict[idx] = { from, to, enabled: true };
+    else state.pronunciationDict.unshift({ from, to, enabled: true });
+    els.pronFromInput.value = '';
+    els.pronToInput.value = '';
+    persistPrefs();
+    updatePronDictUI();
+    renderPronDictList();
+    showToast(`已添加：${from} → ${to}`, 1600);
+  });
+  els.pronResetBtn.addEventListener('click', () => {
+    state.pronunciationDict = DEFAULT_PRON_DICT.map((r) => ({ ...r }));
+    persistPrefs();
+    updatePronDictUI();
+    renderPronDictList();
+    showToast('已恢复常用预设', 1500);
+  });
+
+  els.openLoopModalBtn.addEventListener('click', () => {
+    els.filterModal.classList.add('hidden');
+    els.loopModal.classList.remove('hidden');
+  });
+  els.closeLoopModalBtn.addEventListener('click', () => els.loopModal.classList.add('hidden'));
+  els.loopModal.addEventListener('click', (e) => { if (e.target === els.loopModal) els.loopModal.classList.add('hidden'); });
+  els.loopOptions.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-loop]');
+    if (!btn) return;
+    const act = btn.dataset.loop;
+    const curId = state.activeSentenceIndex >= 0 ? state.activeSentenceIndex : 0;
+    if (act === 'off') {
+      state.loopMode = 'off'; state.loopA = -1; state.loopB = -1; state.loopTargetCount = 0;
+      showToast('已关闭循环复读', 1400);
+    } else if (act === 'single-0' || act === 'single-3') {
+      state.loopMode = 'single'; state.loopA = -1; state.loopB = -1; state.loopTargetCount = act === 'single-3' ? 3 : 0;
+      showToast(act === 'single-3' ? '单句循环 3 遍（息屏有效）' : '单句无限循环（息屏有效）', 1800);
+    } else if (act === 'set-a') {
+      state.loopMode = 'ab'; state.loopA = curId; state.loopB = -1;
+      showToast(`已设第 ${curId + 1} 句为 A 点，请再设 B 点`, 2200);
+    } else if (act === 'set-b-0' || act === 'set-b-3') {
+      const a = state.loopA >= 0 ? state.loopA : curId;
+      state.loopMode = 'ab'; state.loopA = Math.min(a, curId); state.loopB = Math.max(a, curId);
+      state.loopTargetCount = act === 'set-b-3' ? 3 : 0;
+      showToast(`A-B 复读：第 ${state.loopA + 1}–${state.loopB + 1} 句（息屏有效）`, 2200);
+    }
+    syncLoopStateToNative();
+    els.loopModal.classList.add('hidden');
+  });
+
+  // Android Export MP3 modal
+  els.openExportMp3Btn.addEventListener('click', () => {
+    els.filterModal.classList.add('hidden');
+    if (state.mode === 'empty') return showToast('请先打开文档');
+    els.mp3CurPage.textContent = String(state.currentPage);
+    els.mp3TotalPages.textContent = String(state.totalPages);
+    els.mp3StartPage.max = String(state.totalPages);
+    els.mp3EndPage.max = String(state.totalPages);
+    els.mp3StartPage.value = String(state.currentPage);
+    els.mp3EndPage.value = String(Math.min(state.totalPages, state.currentPage + 4));
+    els.mp3ProgressBox.classList.add('hidden');
+    els.startExportMp3Btn.disabled = false;
+    els.exportMp3Modal.classList.remove('hidden');
+  });
+  const closeMp3Modal = async () => {
+    if (state.mp3Exporting && isNativeAndroid) {
+      try { await BackgroundReader.cancelExportMp3(); } catch {}
+    }
+    state.mp3Exporting = false;
+    els.exportMp3Modal.classList.add('hidden');
+  };
+  els.closeExportMp3Btn.addEventListener('click', closeMp3Modal);
+  els.cancelExportMp3Btn.addEventListener('click', closeMp3Modal);
+  els.startExportMp3Btn.addEventListener('click', async () => {
+    if (!isNativeAndroid) return showToast('导出 MP3 需在安卓 App 中使用');
+    const scope = document.querySelector('input[name="mp3Scope"]:checked')?.value || 'current';
+    let sP = state.currentPage, eP = state.currentPage;
+    if (scope === 'range') {
+      sP = Math.max(1, Math.min(state.totalPages, Number(els.mp3StartPage.value) || 1));
+      eP = Math.max(sP, Math.min(state.totalPages, Number(els.mp3EndPage.value) || sP));
+    } else if (scope === 'all') {
+      sP = 1; eP = state.totalPages;
+    }
+    els.startExportMp3Btn.disabled = true;
+    els.mp3ProgressBox.classList.remove('hidden');
+    els.mp3ProgressText.textContent = `正在提取第 ${sP}–${eP} 页文字...`;
+    els.mp3ProgressPct.textContent = '0%';
+    els.mp3ProgressFill.style.width = '0%';
+
+    try {
+      const segments = [];
+      for (let p = sP; p <= eP; p++) {
+        const data = await extractPageText(p);
+        for (const item of data.flat) {
+          const sp = getSpokenText(item);
+          if (sp) segments.push(sp);
+        }
+      }
+      if (!segments.length) {
+        showToast('所选范围没有可朗读的文字');
+        els.startExportMp3Btn.disabled = false;
+        els.mp3ProgressBox.classList.add('hidden');
+        return;
+      }
+      const baseName = stripDocExt(state.fileName) || 'doc-audio';
+      const tag = sP === eP ? `p${sP}` : `p${sP}-${eP}`;
+      const fileName = `${baseName}_${tag}_${Math.min(3, state.speed).toFixed(2)}x.mp3`;
+      const res = await BackgroundReader.exportMp3({
+        segments,
+        fileName,
+        voice: state.selectedEdgeVoice,
+        speed: Math.min(3.0, state.speed),
+      });
+      if (res?.cancelled) {
+        els.startExportMp3Btn.disabled = false;
+        els.mp3ProgressBox.classList.add('hidden');
+        return;
+      }
+      state.mp3Exporting = true;
+      els.mp3ProgressText.textContent = `正在合成 (0/${res?.total || 1} 段)...`;
+    } catch (err) {
+      els.startExportMp3Btn.disabled = false;
+      els.mp3ProgressBox.classList.add('hidden');
+      showToast('启动导出失败：' + (err?.message || ''), 3200);
+    }
+  });
+
+  // LAN Sync Modal bindings
+  els.lanSyncBtn.addEventListener('click', () => {
+    if (state.lastLanCode && !els.lanCodeInput.value) els.lanCodeInput.value = state.lastLanCode;
+    els.lanSyncModal.classList.remove('hidden');
+  });
+  els.closeLanSyncBtn.addEventListener('click', () => els.lanSyncModal.classList.add('hidden'));
+  els.lanSyncModal.addEventListener('click', (e) => { if (e.target === els.lanSyncModal) els.lanSyncModal.classList.add('hidden'); });
+  els.lanConnectBtn.addEventListener('click', () => connectLanServer(els.lanCodeInput.value));
+  els.lanPushOnlyBtn.addEventListener('click', async () => {
+    if (!state.lanSession) return;
+    try {
+      const localMerged = mergeLanManifestLocally(state.lanSession.manifest);
+      const pushRes = await pushLocalProgressToPc(state.lanSession.host, state.lanSession.token);
+      showToast(`双向同步完成！手机更新 ${localMerged} 本，电脑更新 ${pushRes.mergedCount || 0} 本`, 3200);
+    } catch {
+      showToast('同步失败，请检查 Wi-Fi 连接');
+    }
+  });
+  els.lanPullSelectedBtn.addEventListener('click', async () => {
+    if (!state.lanSession) return;
+    if (!isNativeAndroid) return showToast('拉取书籍需在安卓 App 中使用');
+    const checkedIds = Array.from(els.lanBookList.querySelectorAll('.lan-book-cb:checked')).map((el) => el.value);
+    if (!checkedIds.length) return showToast('请先勾选要拉取的文档');
+    els.lanPullSelectedBtn.disabled = true;
+    const pcBooks = state.lanSession.manifest.books || [];
+    let okCount = 0;
+    for (let i = 0; i < checkedIds.length; i++) {
+      const b = pcBooks.find((x) => x.docId === checkedIds[i]);
+      if (!b?.downloadUrl) continue;
+      els.lanSyncStatus.textContent = `正在下载 (${i + 1}/${checkedIds.length})：${b.fileName}...`;
+      try {
+        const dl = await BackgroundReader.downloadLanFile({ url: b.downloadUrl, fileName: b.fileName });
+        upsertHistoryItem({
+          docId: b.docId,
+          fileName: b.fileName,
+          uri: dl.uri,
+          docType: b.docType || getDocTypeByName(b.fileName),
+          fileSize: dl.fileSize || b.fileSize,
+          fileMtimeMs: dl.mtimeMs || Date.now(),
+          collectionId: b.collectionId || '',
+          totalPages: b.totalPages || 0,
+          currentPage: b.currentPage || 1,
+          sentenceIndex: b.sentenceIndex || 0,
+          sentencePreview: b.sentencePreview || '',
+          completed: Boolean(b.completed),
+          addedAt: b.addedAt || Date.now(),
+          lastOpenedAt: b.lastOpenedAt || Date.now(),
+        });
+        okCount += 1;
+      } catch {}
+    }
+    mergeLanManifestLocally(state.lanSession.manifest);
+    try { await pushLocalProgressToPc(state.lanSession.host, state.lanSession.token); } catch {}
+    els.lanPullSelectedBtn.disabled = false;
+    els.lanSyncStatus.textContent = `已拉取 ${okCount} 本书并完成进度同步！`;
+    reloadBookshelfData();
+    showToast(`成功拉取 ${okCount} 本书并同步了进度！`, 3000);
+  });
+
   window.addEventListener('resize', () => {
     if (state.mode !== 'empty') applyViewMode(state.viewMode);
   });
+
+  updatePronDictUI();
 }
 
 async function init() {
@@ -2494,6 +3057,8 @@ async function init() {
   if (typeof p.autoNextPage === 'boolean') state.autoNextPage = p.autoNextPage;
   if (typeof p.autoNextBook === 'boolean') state.autoNextBook = p.autoNextBook;
   if (typeof p.shelfSort === 'string') state.shelfSort = p.shelfSort;
+  if (Array.isArray(p.pronunciationDict)) state.pronunciationDict = p.pronunciationDict;
+  if (typeof p.lastLanCode === 'string') state.lastLanCode = p.lastLanCode;
 
   els.skipUrlsToggle.checked = state.skipUrls;
   els.skipHeaderFooterToggle.checked = state.skipHeaderFooter;

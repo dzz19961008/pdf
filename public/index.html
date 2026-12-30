@@ -48,7 +48,7 @@
           <span id="drawerBookmarkCount" class="tiny-count hidden">0</span>
         </button>
 
-        <input id="fileInput" type="file" accept=".pdf,.docx,.md,.markdown,.txt,application/pdf,text/plain,text/markdown" class="sr-only" />
+        <input id="fileInput" type="file" accept=".pdf,.epub,.docx,.md,.markdown,.txt,application/pdf,application/epub+zip,text/plain,text/markdown" class="sr-only" />
         <button id="openFileBtn" class="btn btn-primary" type="button">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -71,13 +71,17 @@
           <span>说明</span>
         </button>
 
-        <button id="themeBtn" class="btn btn-icon" type="button" title="切换浅色 / 深色主题" aria-label="切换浅色 / 深色主题">
+        <button id="themeBtn" class="btn btn-icon" type="button" title="切换主题：浅色 / 护眼暖黄 / 深色" aria-label="切换主题">
           <svg id="themeIconSun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="4"></circle>
             <path d="M12 2v2"></path><path d="M12 20v2"></path>
             <path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path>
             <path d="M2 12h2"></path><path d="M20 12h2"></path>
             <path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+          <svg id="themeIconSepia" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
           </svg>
           <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
@@ -103,7 +107,7 @@
               </div>
               <div class="dropzone-copy">
                 <h1>打开或拖入本地文档开始听书</h1>
-                <p>支持 PDF · Word (.docx) · Markdown (.md) · TXT · 自动记住进度与书架合集</p>
+                <p>支持 PDF · EPUB · Word (.docx) · Markdown (.md) · TXT · 自动记住进度与书架合集</p>
               </div>
               <div class="dropzone-actions">
                 <button id="dropSelectBtn" class="btn btn-primary" type="button">选择文档</button>
@@ -141,6 +145,9 @@
                 </select>
                 <button id="batchModeBtn" class="btn btn-sm btn-ghost" type="button" title="批量管理：单选、多选、全选、批量移动或清除">
                   批量管理
+                </button>
+                <button id="lanSyncBtn" class="btn btn-sm btn-ghost" type="button" title="局域网扫码：电脑与手机/平板直传文档与双向同步阅读进度">
+                  手机同步
                 </button>
                 <button id="openHistoryFolderBtn" class="link-btn" type="button" title="打开本地历史进度文件夹">
                   历史进度文件夹 ↗
@@ -282,6 +289,32 @@
                     <input id="smartJoinToggle" type="checkbox" checked />
                     <span>智能合并 PDF 断行</span>
                   </label>
+                  <label class="popover-item" title="即使软件最小化，按 Alt+Space 暂停/继续、Alt+←/→ 切句">
+                    <input id="globalHotkeyToggle" type="checkbox" checked />
+                    <span>全局快捷键 (Alt+空格/←/→)</span>
+                  </label>
+                  <div class="popover-divider"></div>
+                  <div class="popover-title">右侧正文外观</div>
+                  <div class="popover-inline-row">
+                    <span>字号</span>
+                    <div class="mini-stepper">
+                      <button id="textFontDownBtn" class="btn btn-sm btn-ghost" type="button">A-</button>
+                      <span id="textFontSizeLabel" class="mini-step-val">15px</span>
+                      <button id="textFontUpBtn" class="btn btn-sm btn-ghost" type="button">A+</button>
+                    </div>
+                  </div>
+                  <div class="popover-inline-row">
+                    <span>行距</span>
+                    <div class="mini-stepper" id="lineHeightGroup">
+                      <button class="btn btn-sm btn-ghost lh-opt" data-lh="1.5" type="button">紧</button>
+                      <button class="btn btn-sm btn-ghost lh-opt active" data-lh="1.72" type="button">标</button>
+                      <button class="btn btn-sm btn-ghost lh-opt" data-lh="2.0" type="button">宽</button>
+                    </div>
+                  </div>
+                  <div class="popover-divider"></div>
+                  <button id="openPronDictBtn" class="popover-action" type="button">
+                    发音纠错词典 (<span id="pronDictCount">0</span>) →
+                  </button>
                 </div>
               </div>
 
@@ -403,6 +436,23 @@
         <button id="desktopSubtitleBtn" class="btn btn-sm btn-ghost sleep-btn" type="button" title="开启 / 关闭桌面悬浮字幕（后台最小化也置顶显示）">
           <span>词 字幕</span>
         </button>
+
+        <!-- Single / A-B Loop Popover -->
+        <div class="popover-wrap popover-up">
+          <button id="loopBtn" class="btn btn-sm btn-ghost sleep-btn" type="button" title="单句复读或 A-B 段落循环复读">
+            <span id="loopBtnLabel">复读</span>
+          </button>
+          <div id="loopPopover" class="popover-menu popover-menu-up hidden" role="menu">
+            <div class="popover-title">循环复读（背题 / 磨耳朵）</div>
+            <button class="popover-action" data-loop="off" type="button">关闭复读</button>
+            <button class="popover-action" data-loop="single-0" type="button">单句无限循环</button>
+            <button class="popover-action" data-loop="single-3" type="button">单句循环 3 遍</button>
+            <div class="popover-divider"></div>
+            <button class="popover-action" data-loop="set-a" type="button">设当前句为 A 点（起点）</button>
+            <button class="popover-action" data-loop="set-b-0" type="button">设当前句为 B 点（无限 A-B）</button>
+            <button class="popover-action" data-loop="set-b-3" type="button">设当前句为 B 点（A-B 3遍）</button>
+          </div>
+        </div>
 
         <!-- Minimal Sleep Timer -->
         <div class="popover-wrap popover-up">
@@ -583,8 +633,12 @@
         <!-- Tab 1: Quick Start -->
         <div class="guide-panel" data-guide-panel="start">
           <div class="guide-item">
-            <div class="guide-item-title">支持 4 种常见文档格式</div>
-            <p>支持 <strong>PDF (.pdf)</strong>、<strong>Word (.docx)</strong>、<strong>Markdown (.md)</strong>、<strong>纯文本 (.txt，自动识别 UTF-8 / GBK 编码)</strong>。可点「打开文档」、直接把文件拖进窗口，或点「导入文件夹」批量扫描。</p>
+            <div class="guide-item-title">支持 5 种常见文档格式</div>
+            <p>支持 <strong>PDF (.pdf)</strong>、<strong>EPUB 电子书 (.epub)</strong>、<strong>Word (.docx)</strong>、<strong>Markdown (.md)</strong>、<strong>纯文本 (.txt，自动识别 UTF-8 / GBK)</strong>。点「打开文档」、拖进窗口、或「导入文件夹」批量扫描均可。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-item-title">局域网电脑 ↔ 手机扫码传书与同步进度</div>
+            <p>首页点击 <strong>「手机同步」</strong> 生成局域网二维码（纯本地 Wi-Fi 直传，不走第三方云盘）；用手机扫码或输入短码，即可把电脑书架里的文档和进度双向同步到手机 App。</p>
           </div>
           <div class="guide-item">
             <div class="guide-item-title">自动保存进度，不占额外硬盘</div>
@@ -627,6 +681,10 @@
             <p>默认自动跳过冗长网址（如 <code>source: https://...</code>）、页眉页脚与页码、元信息行（如 <code>fetched:</code>）及代码段，点右侧栏「过滤」可随时单独开关；同时支持智能合并 PDF 断行。</p>
           </div>
           <div class="guide-item">
+            <div class="guide-item-title">发音纠错词典、A-B 复读与护眼外观</div>
+            <p>点右侧栏 <strong>「过滤 ▾」</strong> 可调正文字号/行距、开关全局快捷键并打开 <strong>「发音纠错词典」</strong>（如把 <code>k8s</code> 替读为 <code>Kubernetes</code>，原文与字幕不变）。底部 <strong>「复读」</strong> 支持单句或 A-B 区间循环；右上角主题按钮可循环切换 <strong>浅色 / 护眼暖黄 / 深色</strong>。</p>
+          </div>
+          <div class="guide-item">
             <div class="guide-item-title">桌面悬浮字幕（酷狗同款透明歌词）</div>
             <p>点击底部 <strong>「词 字幕」</strong> 开启纯透明置顶桌面字幕（最小化软件也能悬浮显示）。鼠标悬停可调字号 <code>A-/A+</code>、按 <code>色</code> 切换 4 套配色、按 <code>锁</code> 开启鼠标穿透不挡办公、按住自由拖动位置。</p>
           </div>
@@ -646,15 +704,64 @@
             <li><span>收藏当前句书签</span><kbd>B</kbd></li>
             <li><span>全文关键词搜索</span><span><kbd>Ctrl</kbd> + <kbd>F</kbd></span></li>
             <li><span>上一页 / 下一页</span><span><kbd>PageUp</kbd> <kbd>PageDown</kbd></span></li>
+            <li><span>全局后台暂停 / 继续</span><span><kbd>Alt</kbd> + <kbd>Space</kbd></span></li>
+            <li><span>全局后台上一句 / 下一句</span><span><kbd>Alt</kbd> + <kbd>←</kbd> / <kbd>→</kbd></span></li>
           </ul>
         </div>
       </div>
     </div>
   </div>
 
+  <!-- Pronunciation Dictionary Modal -->
+  <div id="pronDictModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pronDictTitle">
+    <div class="modal-card modal-card-md">
+      <div class="modal-header">
+        <h3 id="pronDictTitle">发音纠错词典</h3>
+        <button id="closePronDictBtn" class="btn btn-icon" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-subtext">仅在发给语音引擎前静默替读，不影响屏幕正文与悬浮字幕显示（例如多音字、英文缩写）。</p>
+        <div class="dict-add-row">
+          <input id="pronFromInput" class="text-input" type="text" placeholder="原文词（如 k8s、Nginx）" />
+          <span class="dict-arrow">→</span>
+          <input id="pronToInput" class="text-input" type="text" placeholder="替读发音（如 Kubernetes）" />
+          <button id="pronAddBtn" class="btn btn-primary btn-sm" type="button">添加</button>
+        </div>
+        <div id="pronDictList" class="dict-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="pronResetBtn" class="btn btn-ghost btn-sm" type="button">恢复常用预设</button>
+        <button id="pronDoneBtn" class="btn btn-primary btn-sm" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LAN Sync & QR Code Modal -->
+  <div id="lanSyncModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lanSyncTitle">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h3 id="lanSyncTitle">局域网传书与同步进度</h3>
+        <button id="closeLanSyncBtn" class="btn btn-icon" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body lan-sync-body">
+        <p class="modal-subtext">确保手机/平板与电脑连在同一个 Wi-Fi，用手机相机扫码，或在安卓 App「手机同步」中粘贴下方短码即可双向同步进度与传书。</p>
+        <div id="lanQrBox" class="lan-qr-box">正在生成局域网二维码...</div>
+        <div class="lan-ip-row hidden" id="lanIpSwitchRow">
+          <label for="lanIpSelect">网卡地址</label>
+          <select id="lanIpSelect" class="select-input select-compact"></select>
+        </div>
+        <div class="lan-code-box">
+          <code id="lanShortCode">--</code>
+          <button id="copyLanCodeBtn" class="btn btn-sm btn-secondary" type="button">复制短码</button>
+        </div>
+        <div id="lanSyncStatus" class="lan-sync-status">服务已就绪，关闭弹窗自动停止共享</div>
+      </div>
+    </div>
+  </div>
+
   <!-- Drag Overlay -->
   <div id="dragOverlay" class="drag-overlay hidden">
-    <div class="drag-overlay-box">松开鼠标即可打开文档（PDF / Word / MD / TXT）</div>
+    <div class="drag-overlay-box">松开鼠标即可打开文档（PDF / EPUB / Word / MD / TXT）</div>
   </div>
 
   <!-- Toast Notification -->

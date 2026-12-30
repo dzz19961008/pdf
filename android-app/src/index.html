@@ -75,7 +75,7 @@
           <div class="hero-card">
             <div class="hero-copy">
               <h1>打开手机或平板本地文档</h1>
-              <p>PDF · Word (.docx) · Markdown · TXT · 支持息屏后台持续朗读</p>
+              <p>PDF · EPUB · Word (.docx) · Markdown · TXT · 支持息屏后台持续朗读</p>
             </div>
             <div class="hero-actions">
               <button id="openFileBtn" class="btn btn-primary" type="button">选择文档</button>
@@ -84,7 +84,7 @@
             </div>
           </div>
 
-          <input id="webFileInput" type="file" accept=".pdf,.docx,.md,.markdown,.txt" class="sr-only" />
+          <input id="webFileInput" type="file" accept=".pdf,.epub,.docx,.md,.markdown,.txt" class="sr-only" />
 
           <!-- Bookshelf Collections -->
           <div class="history-section">
@@ -113,7 +113,8 @@
                   <option value="mtime-desc">文件时间</option>
                 </select>
                 <button id="batchModeBtn" class="btn btn-sm btn-ghost" type="button">批量管理</button>
-                <button id="backupModalBtn" class="btn btn-sm btn-ghost" type="button" title="手机与平板间导出/导入阅读进度">同步</button>
+                <button id="lanSyncBtn" class="btn btn-sm btn-ghost" type="button" title="同 Wi-Fi 连接电脑端传书与双向同步进度">电脑同步</button>
+                <button id="backupModalBtn" class="btn btn-sm btn-ghost" type="button" title="手机与平板间导出/导入 JSON 备份">备份</button>
               </div>
             </div>
 
@@ -359,6 +360,18 @@
         <label class="popover-item"><input id="skipHeaderFooterToggle" type="checkbox" checked /><span>跳过页眉页脚与页码</span></label>
         <label class="popover-item"><input id="skipMetaToggle" type="checkbox" checked /><span>跳过元信息行 (title / fetched)</span></label>
         <label class="popover-item"><input id="skipCodeToggle" type="checkbox" checked /><span>跳过代码段与符号堆</span></label>
+        <div class="popover-divider"></div>
+        <div class="move-col-list">
+          <button id="openLoopModalBtn" class="move-col-item" type="button">
+            <span>循环复读（单句 / A-B 区间）</span><span id="loopSheetVal">关闭 →</span>
+          </button>
+          <button id="openPronDictBtn" class="move-col-item" type="button">
+            <span>发音纠错词典（专有名词替读）</span><span id="pronDictSheetCount">0 条 →</span>
+          </button>
+          <button id="openExportMp3Btn" class="move-col-item" type="button">
+            <span>一键导出 MP3 音频书</span><span>↗</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -475,6 +488,103 @@
             <span>从备份文件恢复进度 (.json)</span><span>↙</span>
           </button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pronunciation Dictionary Modal -->
+  <div id="pronDictModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card">
+      <div class="modal-header">
+        <h2>发音纠错词典</h2>
+        <button id="closePronDictBtn" class="btn btn-icon-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">仅在朗读与导出 MP3 前静默替读，不影响屏幕正文与悬浮歌词字幕显示。</p>
+        <div class="dict-add-row">
+          <input id="pronFromInput" class="text-input" type="text" placeholder="原文（如 k8s）" />
+          <span class="dict-arrow">→</span>
+          <input id="pronToInput" class="text-input" type="text" placeholder="替读（如 Kubernetes）" />
+          <button id="pronAddBtn" class="btn btn-sm btn-primary" type="button">添加</button>
+        </div>
+        <div id="pronDictList" class="dict-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="pronResetBtn" class="btn btn-ghost" type="button">恢复预设</button>
+        <button id="pronDoneBtn" class="btn btn-primary" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Single / A-B Loop Modal (supports background screen-off loop!) -->
+  <div id="loopModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card">
+      <div class="modal-header">
+        <h2>循环复读（息屏后台持续生效）</h2>
+        <button id="closeLoopModalBtn" class="btn btn-icon-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body move-col-list" id="loopOptions">
+        <button class="move-col-item" data-loop="off" type="button"><span>关闭复读</span></button>
+        <button class="move-col-item" data-loop="single-0" type="button"><span>单句无限循环</span><span>∞</span></button>
+        <button class="move-col-item" data-loop="single-3" type="button"><span>单句循环 3 遍</span><span>×3</span></button>
+        <button class="move-col-item" data-loop="set-a" type="button"><span>设当前句为 A 点（起点）</span><span>A</span></button>
+        <button class="move-col-item" data-loop="set-b-0" type="button"><span>设当前句为 B 点（无限 A-B）</span><span>A-B∞</span></button>
+        <button class="move-col-item" data-loop="set-b-3" type="button"><span>设当前句为 B 点（A-B 3遍）</span><span>A-B×3</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Android Export MP3 Modal -->
+  <div id="exportMp3Modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card">
+      <div class="modal-header">
+        <h2>一键导出 MP3 音频书</h2>
+        <button id="closeExportMp3Btn" class="btn btn-icon-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">使用当前 Edge 神经音色与语速合成，支持离线收听或车载播放（最高 3.00x）。</p>
+        <div class="radio-group" style="margin-bottom:10px">
+          <label class="radio-option"><input type="radio" name="mp3Scope" value="current" checked /><span>仅导出当前第 <strong id="mp3CurPage">1</strong> 页</span></label>
+          <label class="radio-option"><input type="radio" name="mp3Scope" value="range" /><span>自定义页码范围：</span></label>
+          <div class="form-row-inline" style="padding-left:22px">
+            <input id="mp3StartPage" class="text-input" type="number" min="1" value="1" style="width:74px" />
+            <span>至</span>
+            <input id="mp3EndPage" class="text-input" type="number" min="1" value="1" style="width:74px" />
+            <span>页（共 <span id="mp3TotalPages">1</span> 页）</span>
+          </div>
+          <label class="radio-option"><input type="radio" name="mp3Scope" value="all" /><span>导出全篇文档</span></label>
+        </div>
+        <div id="mp3ProgressBox" class="hidden" style="margin-top:10px">
+          <div class="sheet-row-head"><span id="mp3ProgressText">准备中...</span><span id="mp3ProgressPct">0%</span></div>
+          <div class="progress-track" style="margin-top:6px"><div id="mp3ProgressFill" class="progress-fill" style="width:0%"></div></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelExportMp3Btn" class="btn btn-secondary" type="button">取消</button>
+        <button id="startExportMp3Btn" class="btn btn-primary" type="button">选择保存位置并导出</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LAN Sync with PC Modal -->
+  <div id="lanSyncModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card">
+      <div class="modal-header">
+        <h2>局域网连接电脑（传书 &amp; 同步进度）</h2>
+        <button id="closeLanSyncBtn" class="btn btn-icon-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">在电脑端首页点「手机同步」，可直接用手机相机扫码跳转，或粘贴电脑上的同步短码（例如 <code>192.168.1.5:54321/a1b2c3d4</code>）：</p>
+        <div class="dict-add-row">
+          <input id="lanCodeInput" class="text-input" type="text" placeholder="粘贴电脑端短码或完整链接" />
+          <button id="lanConnectBtn" class="btn btn-sm btn-primary" type="button">连接</button>
+        </div>
+        <div id="lanSyncStatus" class="modal-desc" style="margin-top:4px"></div>
+        <div id="lanBookList" class="dict-list" style="margin-top:8px"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="lanPushOnlyBtn" class="btn btn-secondary hidden" type="button">双向同步进度</button>
+        <button id="lanPullSelectedBtn" class="btn btn-primary hidden" type="button">拉取选中书籍</button>
       </div>
     </div>
   </div>

@@ -24,14 +24,17 @@ import { fileURLToPath } from 'node:url';
 import sea from 'node:sea';
 import mammoth from 'mammoth';
 import { marked } from 'marked';
+import JSZip from 'jszip';
 import { EdgeTTS, EdgeTTSError, Constants } from '@andresaya/edge-tts';
+import { generateQrSvg } from './lib/qr-svg.mjs';
 
-const SUPPORTED_DOC_EXTS = new Set(['.pdf', '.docx', '.md', '.markdown', '.txt']);
+const SUPPORTED_DOC_EXTS = new Set(['.pdf', '.docx', '.epub', '.md', '.markdown', '.txt']);
 
 function getDocTypeByPath(filePath) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
   if (ext === '.pdf') return 'pdf';
   if (ext === '.docx') return 'docx';
+  if (ext === '.epub') return 'epub';
   if (ext === '.md' || ext === '.markdown') return 'md';
   if (ext === '.txt') return 'txt';
   return '';
@@ -309,6 +312,118 @@ async function parseDocxFile(filePath) {
   return { docType: 'docx', ...paginateBlocks(blocks, 2400) };
 }
 
+function resolveZipRelativePath(baseDir, href) {
+  const cleanHref = decodeURIComponent(String(href || '').split('#')[0].split('?')[0]);
+  const combined = baseDir ? `${baseDir}/${cleanHref}` : cleanHref;
+  const parts = combined.split('/');
+  const out = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') out.pop();
+    else out.push(part);
+  }
+  return out.join('/');
+}
+
+async function parseEpubFile(filePath) {
+  const zip = await JSZip.loadAsync(fs.readFileSync(filePath));
+  const containerEntry = zip.file('META-INF/container.xml');
+  if (!containerEntry) {
+    throw new Error('EPUB 缺少 META-INF/container.xml');
+  }
+  const containerXml = await containerEntry.async('string');
+  const rootMatch = containerXml.match(/full-path=["']([^"']+)["']/i);
+  if (!rootMatch) throw new Error('EPUB 无法定位 OPF 清单文件');
+
+  const opfPath = rootMatch[1];
+  const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
+  const opfEntry = zip.file(opfPath);
+  if (!opfEntry) throw new Error('EPUB OPF 文件不存在');
+  const opfXml = await opfEntry.async('string');
+
+  const manifest = new Map();
+  const itemRe = /<item\b([^>]+?)\/?\s*>/gi;
+  let im;
+  while ((im = itemRe.exec(opfXml)) !== null) {
+    const attrs = im[1];
+    const idM = attrs.match(/\bid=["']([^"']+)["']/i);
+    const hrefM = attrs.match(/\bhref=["']([^"']+)["']/i);
+    const typeM = attrs.match(/\bmedia-type=["']([^"']+)["']/i);
+    if (idM && hrefM) {
+      manifest.set(idM[1], {
+        href: hrefM[1],
+        mediaType: (typeM ? typeM[1] : '').toLowerCase(),
+      });
+    }
+  }
+
+  const spineHrefs = [];
+  const spineRe = /<itemref\b([^>]+?)\/?\s*>/gi;
+  let sm;
+  while ((sm = spineRe.exec(opfXml)) !== null) {
+    const idrefM = sm[1].match(/\bidref=["']([^"']+)["']/i);
+    if (!idrefM) continue;
+    const item = manifest.get(idrefM[1]);
+    if (item && (!item.mediaType || item.mediaType.includes('html') || item.mediaType.includes('xml'))) {
+      spineHrefs.push(item.href);
+    }
+  }
+
+  const blocks = [];
+  for (const href of spineHrefs) {
+    const fullZipPath = resolveZipRelativePath(opfDir, href);
+    const entry = zip.file(fullZipPath) || zip.file(decodeURIComponent(fullZipPath));
+    if (!entry) continue;
+    let rawHtml = await entry.async('string');
+    const bodyMatch = rawHtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+    let body = bodyMatch ? bodyMatch[1] : rawHtml;
+    body = body
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<(script|style|svg|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+
+    const blockRe = /<(h[1-6]|p|li|pre|blockquote)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+    let bm;
+    let chapterHasBlock = false;
+    while ((bm = blockRe.exec(body)) !== null) {
+      const tag = bm[1].toLowerCase();
+      const inner = bm[2].replace(/<img\b[^>]*>/gi, '');
+      const plain = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' '))
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!plain) continue;
+      chapterHasBlock = true;
+
+      if (tag.startsWith('h')) {
+        const level = Number(tag.slice(1)) || 1;
+        blocks.push({
+          html: `<${tag}>${escapeHtml(plain)}</${tag}>`,
+          plainText: plain,
+          headingTitle: plain,
+          headingLevel: level,
+        });
+      } else if (tag === 'pre') {
+        blocks.push({ html: `<pre>${escapeHtml(plain)}</pre>`, plainText: plain, isCode: true });
+      } else if (tag === 'li') {
+        blocks.push({ html: `<p class="doc-li">• ${escapeHtml(plain)}</p>`, plainText: plain });
+      } else {
+        blocks.push({ html: `<p>${escapeHtml(plain)}</p>`, plainText: plain });
+      }
+    }
+
+    if (!chapterHasBlock) {
+      const fallbackLines = decodeHtmlEntities(body.replace(/<br\s*\/?>/gi, '\n').replace(/<\/div>/gi, '\n').replace(/<[^>]+>/g, ' '))
+        .split(/\r?\n/)
+        .map((s) => s.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      for (const l of fallbackLines) {
+        blocks.push({ html: `<p>${escapeHtml(l)}</p>`, plainText: l });
+      }
+    }
+  }
+
+  return { docType: 'epub', ...paginateBlocks(blocks, 2400) };
+}
+
 const isWin = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
 const isSeaApp = typeof sea?.isSea === 'function' && sea.isSea();
@@ -355,6 +470,7 @@ const cachePdfDir = path.join(historyDir, '缓存文件');
 const historyJsonPath = path.join(historyDir, 'history.json');
 const bookmarksJsonPath = path.join(historyDir, 'bookmarks.json');
 const collectionsJsonPath = path.join(historyDir, 'collections.json');
+const pronunciationJsonPath = path.join(historyDir, 'pronunciation.json');
 
 function logToFile(msg) {
   if (!isSeaApp) return;
@@ -671,7 +787,7 @@ function openNativePdfDialog(title = '选择要朗读的文档') {
   if (isMac) {
     return new Promise((resolve, reject) => {
       const safeTitle = String(title).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      const script = `POSIX path of (choose file with prompt "${safeTitle}（支持 PDF / Word / Markdown / TXT）")`;
+      const script = `POSIX path of (choose file with prompt "${safeTitle}（支持 PDF / EPUB / Word / Markdown / TXT）")`;
       execFile('osascript', ['-e', script], { timeout: 10 * 60 * 1000 }, (err, stdout, stderr) => {
         if (err) {
           const msg = `${err.message || ''} ${stderr || ''}`;
@@ -686,7 +802,7 @@ function openNativePdfDialog(title = '选择要朗读的文档') {
   return new Promise((resolve, reject) => {
     const safeTitle = String(title).replace(/'/g, "''");
     const filter =
-      '支持的文档 (*.pdf;*.docx;*.md;*.txt)|*.pdf;*.docx;*.md;*.markdown;*.txt|PDF 文档 (*.pdf)|*.pdf|Word 文档 (*.docx)|*.docx|Markdown / 文本 (*.md;*.txt)|*.md;*.markdown;*.txt|所有文件 (*.*)|*.*';
+      '支持的文档 (*.pdf;*.epub;*.docx;*.md;*.txt)|*.pdf;*.epub;*.docx;*.md;*.markdown;*.txt|PDF 文档 (*.pdf)|*.pdf|EPUB 电子书 (*.epub)|*.epub|Word 文档 (*.docx)|*.docx|Markdown / 文本 (*.md;*.txt)|*.md;*.markdown;*.txt|所有文件 (*.*)|*.*';
     const psScript = `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
@@ -772,6 +888,16 @@ let activeClients = 0;
 let hasEverConnected = false;
 let shutdownTimer = null;
 let serverRef = null;
+const sseClients = new Set();
+
+function broadcastSseEvent(eventName, payload) {
+  const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const res of sseClients) {
+    try {
+      if (!res.writableEnded) res.write(frame);
+    } catch {}
+  }
+}
 
 function scheduleShutdown(delayMs) {
   if (!isDesktopExeMode) return;
@@ -796,6 +922,7 @@ app.get('/api/lifecycle', (req, res) => {
   res.flushHeaders?.();
   res.write(': connected\n\n');
 
+  sseClients.add(res);
   activeClients += 1;
   hasEverConnected = true;
   clearTimeout(shutdownTimer);
@@ -808,6 +935,7 @@ app.get('/api/lifecycle', (req, res) => {
 
   req.on('close', () => {
     clearInterval(heartbeat);
+    sseClients.delete(res);
     activeClients = Math.max(0, activeClients - 1);
     if (activeClients === 0 && hasEverConnected) {
       scheduleShutdown(3500);
@@ -930,12 +1058,14 @@ app.get('/api/local-doc', async (req, res) => {
     let parsed;
     if (docType === 'docx') {
       parsed = await parseDocxFile(targetPath);
+    } else if (docType === 'epub') {
+      parsed = await parseEpubFile(targetPath);
     } else if (docType === 'md') {
       parsed = parseMarkdownFile(targetPath);
     } else if (docType === 'txt') {
       parsed = parseTxtFile(targetPath);
     } else {
-      return res.status(400).json({ error: 'UNSUPPORTED_FORMAT', message: '暂不支持此文件格式（支持 PDF / DOCX / MD / TXT）' });
+      return res.status(400).json({ error: 'UNSUPPORTED_FORMAT', message: '暂不支持此文件格式（支持 PDF / EPUB / DOCX / MD / TXT）' });
     }
 
     res.setHeader('Cache-Control', 'no-store');
@@ -1942,6 +2072,8 @@ process.on('exit', () => {
     } catch {}
   }
   closeSubtitleWindow();
+  stopGlobalHotkeyListener();
+  stopLanSyncServer();
 });
 
 // ================= Windows Desktop Floating Subtitle Overlay (WPF Kugou-style Transparent Topmost) =================
@@ -2304,6 +2436,427 @@ app.post('/api/subtitle/update', (req, res) => {
 
 app.post('/api/subtitle/close', (_req, res) => {
   closeSubtitleWindow();
+  res.json({ ok: true });
+});
+
+// ================= Pronunciation Dictionary Persistence =================
+function loadPronunciationDict() {
+  const list = readJsonSafe(pronunciationJsonPath, null);
+  return Array.isArray(list) ? list : null;
+}
+
+function savePronunciationDict(list) {
+  if (!Array.isArray(list)) return;
+  writeJsonAtomic(pronunciationJsonPath, list);
+}
+
+app.get('/api/pronunciation-dict', (_req, res) => {
+  res.json({ rules: loadPronunciationDict() });
+});
+
+app.post('/api/pronunciation-dict', (req, res) => {
+  try {
+    const rules = Array.isArray(req.body?.rules) ? req.body.rules : [];
+    const cleaned = rules
+      .map((r) => ({
+        from: String(r?.from || '').trim(),
+        to: String(r?.to || '').trim(),
+        enabled: r?.enabled !== false,
+      }))
+      .filter((r) => r.from && r.to)
+      .slice(0, 500);
+    savePronunciationDict(cleaned);
+    res.json({ ok: true, rules: cleaned });
+  } catch (err) {
+    res.status(500).json({ error: '保存发音词典失败', detail: err?.message || String(err) });
+  }
+});
+
+// ================= Windows Global Hotkeys (Alt+Space / Alt+Left / Alt+Right) =================
+const GLOBAL_HOTKEY_PS_SCRIPT = `
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+public class GlobalHotkeyForm : Form {
+    [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    private const int WM_HOTKEY = 0x0312;
+    private const uint MOD_ALT = 0x0001;
+    private const uint MOD_NOREPEAT = 0x4000;
+    private static readonly StreamWriter _out = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+
+    public GlobalHotkeyForm() {
+        this.ShowInTaskbar = false;
+        this.FormBorderStyle = FormBorderStyle.None;
+        this.Opacity = 0;
+        this.Width = 0;
+        this.Height = 0;
+    }
+
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        RegisterHotKey(this.Handle, 1, MOD_ALT | MOD_NOREPEAT, 0x20); // Alt + Space
+        RegisterHotKey(this.Handle, 2, MOD_ALT | MOD_NOREPEAT, 0x25); // Alt + Left
+        RegisterHotKey(this.Handle, 3, MOD_ALT | MOD_NOREPEAT, 0x27); // Alt + Right
+        _out.WriteLine("{\\"event\\":\\"ready\\"}");
+    }
+
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == WM_HOTKEY) {
+            int id = m.WParam.ToInt32();
+            if (id == 1) _out.WriteLine("{\\"action\\":\\"toggle\\"}");
+            else if (id == 2) _out.WriteLine("{\\"action\\":\\"prev\\"}");
+            else if (id == 3) _out.WriteLine("{\\"action\\":\\"next\\"}");
+        }
+        base.WndProc(ref m);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e) {
+        try {
+            UnregisterHotKey(this.Handle, 1);
+            UnregisterHotKey(this.Handle, 2);
+            UnregisterHotKey(this.Handle, 3);
+        } catch {}
+        base.OnFormClosing(e);
+    }
+}
+"@
+$f = New-Object GlobalHotkeyForm
+[System.Windows.Forms.Application]::Run($f)
+`.trim();
+
+let hotkeyProc = null;
+let hotkeyStdoutBuf = '';
+
+function startGlobalHotkeyListener() {
+  if (!isWin) return false;
+  if (hotkeyProc && !hotkeyProc.killed && hotkeyProc.exitCode === null) return true;
+  const encoded = Buffer.from(GLOBAL_HOTKEY_PS_SCRIPT, 'utf16le').toString('base64');
+  const proc = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+    { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+  );
+  hotkeyStdoutBuf = '';
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    hotkeyStdoutBuf += chunk;
+    let idx;
+    while ((idx = hotkeyStdoutBuf.indexOf('\n')) !== -1) {
+      const line = hotkeyStdoutBuf.slice(0, idx).trim();
+      hotkeyStdoutBuf = hotkeyStdoutBuf.slice(idx + 1);
+      if (!line) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.action) {
+          broadcastSseEvent('hotkey', { action: msg.action });
+        }
+      } catch {}
+    }
+  });
+  proc.on('exit', () => {
+    hotkeyProc = null;
+  });
+  hotkeyProc = proc;
+  return true;
+}
+
+function stopGlobalHotkeyListener() {
+  if (hotkeyProc && !hotkeyProc.killed) {
+    try { hotkeyProc.kill(); } catch {}
+  }
+  hotkeyProc = null;
+}
+
+app.post('/api/hotkeys/toggle', (req, res) => {
+  const enabled = Boolean(req.body?.enabled);
+  if (!isWin) {
+    return res.json({ ok: true, supported: false, enabled: false });
+  }
+  if (enabled) {
+    startGlobalHotkeyListener();
+    return res.json({ ok: true, supported: true, enabled: true });
+  }
+  stopGlobalHotkeyListener();
+  return res.json({ ok: true, supported: true, enabled: false });
+});
+
+// ================= LAN Sync & QR Code Transfer Server (PC <-> Android/Tablet) =================
+let lanSyncServer = null;
+let lanSyncToken = '';
+let lanSyncPort = 0;
+let lanSyncIdleTimer = null;
+
+function getLanIpv4Candidates() {
+  const ifaces = os.networkInterfaces();
+  const list = [];
+  for (const [name, addrs] of Object.entries(ifaces)) {
+    if (!Array.isArray(addrs)) continue;
+    const lowerName = name.toLowerCase();
+    if (/virtual|vmware|vbox|hyper-v|wsl|docker|loopback|tailscale|clash|mihomo|tun/i.test(lowerName)) continue;
+    for (const a of addrs) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      let score = 0;
+      if (a.address.startsWith('192.168.')) score = 30;
+      else if (a.address.startsWith('10.')) score = 20;
+      else if (/^172\.(1[6-9]|2\d|3[01])\./.test(a.address)) score = 15;
+      if (/wi-?fi|wlan|以太网|ethernet/i.test(lowerName)) score += 10;
+      list.push({ address: a.address, name, score });
+    }
+  }
+  // Fallback if all interfaces were filtered
+  if (list.length === 0) {
+    for (const [name, addrs] of Object.entries(ifaces)) {
+      for (const a of addrs || []) {
+        if (a.family === 'IPv4' && !a.internal) list.push({ address: a.address, name, score: 1 });
+      }
+    }
+  }
+  list.sort((a, b) => b.score - a.score);
+  return list;
+}
+
+function stopLanSyncServer() {
+  clearTimeout(lanSyncIdleTimer);
+  lanSyncIdleTimer = null;
+  if (lanSyncServer) {
+    try { lanSyncServer.close(); } catch {}
+    lanSyncServer = null;
+  }
+  lanSyncPort = 0;
+  lanSyncToken = '';
+}
+
+function resetLanSyncIdleTimer() {
+  clearTimeout(lanSyncIdleTimer);
+  lanSyncIdleTimer = setTimeout(() => {
+    stopLanSyncServer();
+  }, 20 * 60 * 1000).unref();
+}
+
+function ensureLanSyncServer() {
+  return new Promise((resolve, reject) => {
+    if (lanSyncServer && lanSyncPort > 0 && lanSyncToken) {
+      resetLanSyncIdleTimer();
+      return resolve({ port: lanSyncPort, token: lanSyncToken });
+    }
+
+    const token = crypto.randomBytes(4).toString('hex');
+    const lanApp = express();
+    lanApp.use(express.json({ limit: '20mb' }));
+    lanApp.use((req, res, next) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      if (req.method === 'OPTIONS') return res.status(204).end();
+      const qTok = String(req.query.token || '');
+      if (qTok !== token) {
+        return res.status(403).send('无效的局域网同步口令，请在电脑端重新扫码或刷新口令。');
+      }
+      resetLanSyncIdleTimer();
+      next();
+    });
+
+    // Mobile friendly landing page (scan QR with phone camera/WeChat -> tap to open Android App or download books directly!)
+    lanApp.get('/sync', (req, res) => {
+      const host = req.headers.host || '';
+      const deepLink = `docvoicereader://sync?host=${encodeURIComponent(host)}&token=${encodeURIComponent(token)}`;
+      const history = loadHistoryList();
+      const validBooks = history.filter((item) => item.filePath && fs.existsSync(item.filePath));
+
+      const rowsHtml = validBooks
+        .map((b) => {
+          const dl = `/lan/file/${encodeURIComponent(b.docId)}?token=${encodeURIComponent(token)}`;
+          const sizeMb = b.fileSize > 0 ? `${(b.fileSize / 1024 / 1024).toFixed(1)} MB` : '';
+          const prog = b.totalPages > 0 ? `第 ${b.currentPage || 1}/${b.totalPages} 页` : '未读';
+          return `<a class="book" href="${dl}"><div class="b-name">${escapeHtml(b.fileName)}</div><div class="b-meta">${escapeHtml(prog)}${sizeMb ? ' · ' + sizeMb : ''} · 点击下载</div></a>`;
+        })
+        .join('');
+
+      const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>局域网传书与同步</title>
+<style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f5f6f8;color:#111827;margin:0;padding:18px;max-width:560px;margin-inline:auto}
+.card{background:#fff;border-radius:16px;padding:18px;box-shadow:0 4px 16px rgba(0,0,0,.06);margin-bottom:14px}
+h1{font-size:19px;margin:0 0 6px}p{font-size:13.5px;color:#4b5563;margin:0 0 14px;line-height:1.5}
+.btn{display:block;text-align:center;background:#2563eb;color:#fff;text-decoration:none;padding:13px 16px;border-radius:12px;font-weight:600;font-size:15px}
+.code{margin-top:10px;background:#f3f4f6;border-radius:10px;padding:10px 12px;font-family:monospace;font-size:13px;word-break:break-all;color:#1f2937}
+.book{display:block;text-decoration:none;color:inherit;padding:12px;border-radius:10px;border:1px solid #e5e7eb;margin-top:8px;background:#fafafa}
+.b-name{font-size:14.5px;font-weight:600;color:#111827;margin-bottom:3px}.b-meta{font-size:12px;color:#6b7280}</style></head><body>
+<div class="card"><h1>文档语音朗读 · 局域网同步</h1><p>当前电脑书架共有 ${validBooks.length} 本可传文档。点击下方按钮直接在安卓 App 中拉取书架与同步阅读进度：</p>
+<a class="btn" href="${deepLink}">在「文档语音朗读 App」中一键同步</a>
+<div class="code">或在 App「局域网同步」中粘贴：<br/>${escapeHtml(host)}/${escapeHtml(token)}</div></div>
+<div class="card"><h1>直接下载电脑书架文档 (${validBooks.length})</h1>${rowsHtml || '<p>当前电脑书架暂无本地文档</p>'}</div></body></html>`;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(html);
+    });
+
+    lanApp.get('/lan/manifest', (req, res) => {
+      const history = loadHistoryList();
+      const collections = loadCollectionsList();
+      const bookmarks = loadBookmarksMap();
+      const pronunciationDict = loadPronunciationDict() || [];
+      const host = req.headers.host || '';
+      const books = history.map((item) => {
+        const exists = Boolean(item.filePath && fs.existsSync(item.filePath));
+        return {
+          docId: item.docId,
+          fileName: item.fileName,
+          docType: item.docType || getDocTypeByPath(item.fileName || item.filePath) || 'pdf',
+          fileSize: item.fileSize || (exists ? fs.statSync(item.filePath).size : 0),
+          collectionId: item.collectionId || '',
+          totalPages: item.totalPages || 0,
+          currentPage: item.currentPage || 1,
+          sentenceIndex: item.sentenceIndex || 0,
+          sentencePreview: item.sentencePreview || '',
+          completed: Boolean(item.completed),
+          addedAt: item.addedAt || 0,
+          lastOpenedAt: item.lastOpenedAt || 0,
+          fileExists: exists,
+          downloadUrl: exists ? `http://${host}/lan/file/${encodeURIComponent(item.docId)}?token=${encodeURIComponent(token)}` : '',
+        };
+      });
+      res.json({ ok: true, exportedAt: Date.now(), collections, bookmarks, pronunciationDict, books });
+    });
+
+    lanApp.get('/lan/file/:docId', (req, res) => {
+      const list = loadHistoryList();
+      const entry = list.find((it) => it.docId === req.params.docId);
+      if (!entry || !entry.filePath || !fs.existsSync(entry.filePath)) {
+        return res.status(404).json({ error: '文档不存在或已被移动' });
+      }
+      const stat = fs.statSync(entry.filePath);
+      const encodedName = encodeURIComponent(entry.fileName || path.basename(entry.filePath));
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', stat.size);
+      res.setHeader('Content-Disposition', `attachment; filename="book"; filename*=UTF-8''${encodedName}`);
+      fs.createReadStream(entry.filePath, { highWaterMark: 65536 }).pipe(res);
+    });
+
+    lanApp.post('/lan/push-progress', (req, res) => {
+      try {
+        const body = req.body || {};
+        const incomingBooks = Array.isArray(body.history) ? body.history : [];
+        const incomingCols = Array.isArray(body.collections) ? body.collections : [];
+        const incomingBookmarks = body.bookmarks && typeof body.bookmarks === 'object' ? body.bookmarks : {};
+        const incomingDict = Array.isArray(body.pronunciationDict) ? body.pronunciationDict : null;
+
+        // Merge collections
+        const collections = loadCollectionsList();
+        for (const c of incomingCols) {
+          if (!c?.id || !c?.name) continue;
+          if (!collections.some((x) => x.id === c.id)) {
+            collections.push({ id: c.id, name: c.name, createdAt: c.createdAt || Date.now() });
+          }
+        }
+        saveCollectionsList(collections);
+
+        // Merge reading progress by newest lastOpenedAt (never overwrite desktop filePath!)
+        const history = loadHistoryList();
+        let mergedCount = 0;
+        for (const inc of incomingBooks) {
+          if (!inc?.docId && !inc?.fileName) continue;
+          let idx = history.findIndex((h) => h.docId === inc.docId);
+          if (idx < 0 && inc.fileName) {
+            const incName = String(inc.fileName).toLowerCase();
+            idx = history.findIndex(
+              (h) => String(h.fileName || '').toLowerCase() === incName && (!inc.fileSize || !h.fileSize || Number(h.fileSize) === Number(inc.fileSize))
+            );
+          }
+          if (idx >= 0) {
+            const cur = history[idx];
+            if ((inc.lastOpenedAt || 0) > (cur.lastOpenedAt || 0)) {
+              history[idx] = {
+                ...cur,
+                currentPage: inc.currentPage ?? cur.currentPage,
+                sentenceIndex: inc.sentenceIndex ?? cur.sentenceIndex,
+                sentencePreview: inc.sentencePreview ?? cur.sentencePreview,
+                totalPages: inc.totalPages || cur.totalPages,
+                completed: typeof inc.completed === 'boolean' ? inc.completed : cur.completed,
+                collectionId: inc.collectionId || cur.collectionId,
+                lastOpenedAt: inc.lastOpenedAt,
+              };
+              mergedCount += 1;
+            }
+          }
+        }
+        if (mergedCount > 0) saveHistoryList(history);
+
+        // Merge bookmarks
+        const bmMap = loadBookmarksMap();
+        for (const [docId, list] of Object.entries(incomingBookmarks)) {
+          if (!Array.isArray(list)) continue;
+          const curList = Array.isArray(bmMap[docId]) ? bmMap[docId] : [];
+          for (const b of list) {
+            if (!curList.some((x) => x.page === b.page && x.sentenceIndex === b.sentenceIndex)) {
+              curList.push(b);
+            }
+          }
+          curList.sort((a, b) => a.page - b.page || a.sentenceIndex - b.sentenceIndex);
+          bmMap[docId] = curList;
+        }
+        saveBookmarksMap(bmMap);
+
+        // Merge pronunciation dictionary
+        if (incomingDict && incomingDict.length > 0) {
+          const curDict = loadPronunciationDict() || [];
+          const byFrom = new Map(curDict.map((r) => [r.from, r]));
+          for (const r of incomingDict) {
+            if (r?.from && r?.to && !byFrom.has(r.from)) {
+              byFrom.set(r.from, { from: String(r.from).trim(), to: String(r.to).trim(), enabled: r.enabled !== false });
+            }
+          }
+          savePronunciationDict(Array.from(byFrom.values()));
+        }
+
+        broadcastSseEvent('sync-updated', { mergedCount, at: Date.now() });
+        res.json({ ok: true, mergedCount });
+      } catch (err) {
+        res.status(500).json({ error: '合并同步进度失败', detail: err?.message || String(err) });
+      }
+    });
+
+    const srv = lanApp.listen(0, '0.0.0.0', () => {
+      lanSyncServer = srv;
+      lanSyncToken = token;
+      lanSyncPort = srv.address().port;
+      resetLanSyncIdleTimer();
+      resolve({ port: lanSyncPort, token: lanSyncToken });
+    });
+    srv.on('error', reject);
+  });
+}
+
+app.post('/api/lan-sync/start', async (req, res) => {
+  try {
+    const { port, token } = await ensureLanSyncServer();
+    const candidates = getLanIpv4Candidates();
+    const preferredIp =
+      req.body?.ip && candidates.some((c) => c.address === req.body.ip)
+        ? req.body.ip
+        : candidates[0]?.address || '127.0.0.1';
+    const syncUrl = `http://${preferredIp}:${port}/sync?token=${token}`;
+    const shortCode = `${preferredIp}:${port}/${token}`;
+    const qrSvg = generateQrSvg(syncUrl, 210);
+    res.json({
+      ok: true,
+      ip: preferredIp,
+      ips: candidates,
+      port,
+      token,
+      syncUrl,
+      shortCode,
+      qrSvg,
+    });
+  } catch (err) {
+    res.status(500).json({ error: '启动局域网同步服务失败', detail: err?.message || String(err) });
+  }
+});
+
+app.post('/api/lan-sync/stop', (_req, res) => {
+  stopLanSyncServer();
   res.json({ ok: true });
 });
 

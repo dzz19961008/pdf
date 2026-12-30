@@ -38,6 +38,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 /**
  * Capacitor 原生桥接插件：
@@ -49,11 +60,19 @@ import java.util.Map;
 @CapacitorPlugin(name = "BackgroundReader")
 public class BackgroundReaderPlugin extends Plugin {
     private static volatile JSObject pendingExternalDoc = null;
+    private static volatile JSObject pendingLanSync = null;
     private static volatile BackgroundReaderPlugin activePlugin = null;
 
     private TextToSpeech voiceProbeTts;
     private String pendingBackupContent = "";
     private LocalDocServer localDocServer;
+
+    // Android MP3 Export state
+    private List<String> pendingExportSegments = new ArrayList<>();
+    private String pendingExportVoice = "zh-CN-XiaoxiaoNeural";
+    private double pendingExportSpeed = 1.0;
+    private final AtomicBoolean exportCancelled = new AtomicBoolean(false);
+    private final EdgeTtsClient exportTtsClient = new EdgeTtsClient();
 
     public static void handleExternalIntent(Activity activity, Intent intent) {
         if (intent == null) return;
@@ -65,6 +84,23 @@ public class BackgroundReaderPlugin extends Plugin {
             uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
         }
         if (uri == null) return;
+
+        // Handle PC LAN Sync deep link: docvoicereader://sync?host=...&token=...
+        if ("docvoicereader".equalsIgnoreCase(uri.getScheme()) && "sync".equalsIgnoreCase(uri.getHost())) {
+            String host = uri.getQueryParameter("host");
+            String token = uri.getQueryParameter("token");
+            if (host != null && !host.isEmpty() && token != null && !token.isEmpty()) {
+                JSObject payload = new JSObject();
+                payload.put("host", host);
+                payload.put("token", token);
+                pendingLanSync = payload;
+                BackgroundReaderPlugin plugin = activePlugin;
+                if (plugin != null) {
+                    plugin.notifyListeners("lanSyncDeepLink", payload);
+                }
+            }
+            return;
+        }
 
         final Uri finalUri = uri;
         final android.content.Context appCtx = activity.getApplicationContext();
@@ -465,7 +501,9 @@ public class BackgroundReaderPlugin extends Plugin {
             for (int i = 0; i < itemsArr.length(); i++) {
                 try {
                     JSONObject o = itemsArr.getJSONObject(i);
-                    list.add(new ReaderForegroundService.QueueItem(o.getInt("id"), o.getString("text")));
+                    String spoken = o.getString("text");
+                    String display = o.optString("displayText", spoken);
+                    list.add(new ReaderForegroundService.QueueItem(o.getInt("id"), spoken, display));
                 } catch (Exception ignored) {}
             }
         }
@@ -567,10 +605,223 @@ public class BackgroundReaderPlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void setLoopMode(PluginCall call) {
+        String mode = call.getString("mode", "off");
+        int startId = call.getInt("startId", -1);
+        int endId = call.getInt("endId", -1);
+        int targetCount = call.getInt("targetCount", 0);
+        ReaderForegroundService svc = ReaderForegroundService.getInstance();
+        if (svc != null) svc.setLoopConfig(mode, startId, endId, targetCount);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void consumePendingLanSync(PluginCall call) {
+        JSObject ret = new JSObject();
+        if (pendingLanSync != null) {
+            ret.put("hasSync", true);
+            ret.put("sync", pendingLanSync);
+            pendingLanSync = null;
+        } else {
+            ret.put("hasSync", false);
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void downloadLanFile(PluginCall call) {
+        String url = call.getString("url", "");
+        String fileName = call.getString("fileName", "book.pdf");
+        if (url == null || url.isEmpty()) {
+            call.reject("缺少下载链接");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                OkHttpClient client = new OkHttpClient.Builder()
+                    .connectTimeout(12, TimeUnit.SECONDS)
+                    .readTimeout(120, TimeUnit.SECONDS)
+                    .build();
+                Request req = new Request.Builder().url(url).build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (!resp.isSuccessful() || resp.body() == null) {
+                        call.reject("下载失败 HTTP " + resp.code());
+                        return;
+                    }
+                    File dir = new File(getContext().getFilesDir(), "imported_docs");
+                    if (!dir.exists()) dir.mkdirs();
+                    String safeName = fileName.replaceAll("[\\\\/:*?\"<>|]", "_");
+                    File dest = new File(dir, System.currentTimeMillis() + "_" + safeName);
+
+                    ResponseBody body = resp.body();
+                    try (InputStream in = body.byteStream();
+                         FileOutputStream out = new FileOutputStream(dest)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                        out.flush();
+                    }
+
+                    JSObject ret = new JSObject();
+                    ret.put("uri", Uri.fromFile(dest).toString());
+                    ret.put("fileName", fileName);
+                    ret.put("fileSize", dest.length());
+                    ret.put("mtimeMs", System.currentTimeMillis());
+                    call.resolve(ret);
+                }
+            } catch (Exception e) {
+                call.reject("局域网拉取文档失败: " + e.getMessage());
+            }
+        }, "LanFileDownload").start();
+    }
+
+    @PluginMethod
+    public void exportMp3(PluginCall call) {
+        JSArray segArr = call.getArray("segments");
+        String fileName = call.getString("fileName", "audio.mp3");
+        String voice = call.getString("voice", "zh-CN-XiaoxiaoNeural");
+        double speed = call.getDouble("speed", 1.0);
+
+        List<String> chunks = buildExportChunks(segArr);
+        if (chunks.isEmpty()) {
+            call.reject("所选范围没有可导出的朗读文本");
+            return;
+        }
+
+        pendingExportSegments = chunks;
+        pendingExportVoice = voice;
+        pendingExportSpeed = Math.max(0.5, Math.min(3.0, speed));
+        exportCancelled.set(false);
+
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("audio/mpeg");
+        intent.putExtra(Intent.EXTRA_TITLE, fileName);
+        startActivityForResult(call, intent, "onExportMp3DestPicked");
+    }
+
+    @PluginMethod
+    public void cancelExportMp3(PluginCall call) {
+        exportCancelled.set(true);
+        call.resolve();
+    }
+
+    private List<String> buildExportChunks(JSArray segArr) {
+        List<String> chunks = new ArrayList<>();
+        if (segArr == null) return chunks;
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < segArr.length(); i++) {
+            String s = segArr.optString(i, "").trim();
+            if (s.isEmpty()) continue;
+            if (s.length() > 450) {
+                if (cur.length() > 0) {
+                    chunks.add(cur.toString());
+                    cur.setLength(0);
+                }
+                for (int p = 0; p < s.length(); p += 450) {
+                    chunks.add(s.substring(p, Math.min(s.length(), p + 450)));
+                }
+                continue;
+            }
+            if (cur.length() > 0 && cur.length() + 1 + s.length() > 450) {
+                chunks.add(cur.toString());
+                cur.setLength(0);
+            }
+            if (cur.length() > 0) cur.append(' ');
+            cur.append(s);
+        }
+        if (cur.length() > 0) chunks.add(cur.toString());
+        return chunks;
+    }
+
+    @ActivityCallback
+    private void onExportMp3DestPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        final Uri destUri = result.getData().getData();
+        final List<String> chunks = new ArrayList<>(pendingExportSegments);
+        final String voice = pendingExportVoice;
+        final double speed = pendingExportSpeed;
+        final int total = chunks.size();
+
+        JSObject started = new JSObject();
+        started.put("cancelled", false);
+        started.put("started", true);
+        started.put("total", total);
+        call.resolve(started);
+
+        new Thread(() -> {
+            ExecutorService pool = Executors.newFixedThreadPool(Math.min(3, Math.max(1, total)));
+            try {
+                byte[][] results = new byte[total][];
+                AtomicInteger done = new AtomicInteger(0);
+                List<Future<?>> futures = new ArrayList<>();
+                for (int i = 0; i < total; i++) {
+                    final int idx = i;
+                    futures.add(pool.submit(() -> {
+                        if (exportCancelled.get()) return;
+                        try {
+                            results[idx] = exportTtsClient.synthesize(chunks.get(idx), voice, speed);
+                        } catch (Exception e) {
+                            results[idx] = null;
+                        }
+                        int c = done.incrementAndGet();
+                        JSObject ev = new JSObject();
+                        ev.put("status", "running");
+                        ev.put("completed", c);
+                        ev.put("total", total);
+                        ev.put("percent", Math.round((c * 100f) / total));
+                        notifyListeners("exportProgress", ev);
+                    }));
+                }
+                for (Future<?> f : futures) {
+                    try { f.get(); } catch (Exception ignored) {}
+                }
+                if (exportCancelled.get()) {
+                    JSObject ev = new JSObject();
+                    ev.put("status", "cancelled");
+                    notifyListeners("exportProgress", ev);
+                    return;
+                }
+                int written = 0;
+                try (OutputStream out = getContext().getContentResolver().openOutputStream(destUri)) {
+                    if (out == null) throw new RuntimeException("无法写入目标 MP3 文件");
+                    for (byte[] buf : results) {
+                        if (buf != null && buf.length > 0) {
+                            out.write(buf);
+                            written += buf.length;
+                        }
+                    }
+                    out.flush();
+                }
+                if (written == 0) throw new RuntimeException("合成结果为空，请检查网络或所选音色");
+                JSObject ev = new JSObject();
+                ev.put("status", "done");
+                ev.put("completed", total);
+                ev.put("total", total);
+                ev.put("percent", 100);
+                notifyListeners("exportProgress", ev);
+            } catch (Exception e) {
+                JSObject ev = new JSObject();
+                ev.put("status", "error");
+                ev.put("error", e.getMessage() != null ? e.getMessage() : "MP3 导出失败");
+                notifyListeners("exportProgress", ev);
+            } finally {
+                pool.shutdownNow();
+            }
+        }, "AndroidMp3Export").start();
+    }
+
     private static boolean isSupportedDocName(String name) {
         if (name == null) return false;
         String lower = name.toLowerCase(Locale.US);
-        return lower.endsWith(".pdf") || lower.endsWith(".docx") ||
+        return lower.endsWith(".pdf") || lower.endsWith(".epub") || lower.endsWith(".docx") ||
             lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".txt");
     }
 

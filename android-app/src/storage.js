@@ -126,6 +126,10 @@ export function loadBookmarksMap() {
   return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
 }
 
+export function saveBookmarksMap(map) {
+  if (map && typeof map === 'object') writeJson(KEYS.BOOKMARKS, map);
+}
+
 export function getDocBookmarks(docId) {
   const map = loadBookmarksMap();
   return Array.isArray(map[docId]) ? map[docId] : [];
