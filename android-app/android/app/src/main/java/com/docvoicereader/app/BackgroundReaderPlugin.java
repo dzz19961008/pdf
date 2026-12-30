@@ -53,6 +53,7 @@ public class BackgroundReaderPlugin extends Plugin {
 
     private TextToSpeech voiceProbeTts;
     private String pendingBackupContent = "";
+    private LocalDocServer localDocServer;
 
     public static void handleExternalIntent(Activity activity, Intent intent) {
         if (intent == null) return;
@@ -65,35 +66,40 @@ public class BackgroundReaderPlugin extends Plugin {
         }
         if (uri == null) return;
 
-        try {
-            FileMeta meta = queryUriMeta(activity.getContentResolver(), uri);
-            if (!isSupportedDocName(meta.name)) return;
+        final Uri finalUri = uri;
+        final android.content.Context appCtx = activity.getApplicationContext();
+        // Copy incoming large files off the main UI thread to avoid ANR
+        new Thread(() -> {
+            try {
+                FileMeta meta = queryUriMeta(appCtx.getContentResolver(), finalUri);
+                if (!isSupportedDocName(meta.name)) return;
 
-            // Copy incoming transient WeChat/FileManager URI into app-private storage so it survives restarts
-            File dir = new File(activity.getFilesDir(), "imported_docs");
-            if (!dir.exists()) dir.mkdirs();
-            String safeName = meta.name.replaceAll("[\\\\/:*?\"<>|]", "_");
-            File dest = new File(dir, System.currentTimeMillis() + "_" + safeName);
+                File dir = new File(appCtx.getFilesDir(), "imported_docs");
+                if (!dir.exists()) dir.mkdirs();
+                String safeName = meta.name.replaceAll("[\\\\/:*?\"<>|]", "_");
+                File dest = new File(dir, System.currentTimeMillis() + "_" + safeName);
 
-            try (InputStream in = activity.getContentResolver().openInputStream(uri);
-                 FileOutputStream out = new FileOutputStream(dest)) {
-                if (in == null) return;
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            }
+                try (InputStream in = appCtx.getContentResolver().openInputStream(finalUri);
+                     FileOutputStream out = new FileOutputStream(dest)) {
+                    if (in == null) return;
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
 
-            JSObject payload = new JSObject();
-            payload.put("uri", Uri.fromFile(dest).toString());
-            payload.put("fileName", meta.name);
-            payload.put("fileSize", dest.length());
-            payload.put("mtimeMs", System.currentTimeMillis());
+                JSObject payload = new JSObject();
+                payload.put("uri", Uri.fromFile(dest).toString());
+                payload.put("fileName", meta.name);
+                payload.put("fileSize", dest.length());
+                payload.put("mtimeMs", System.currentTimeMillis());
 
-            pendingExternalDoc = payload;
-            if (activePlugin != null) {
-                activePlugin.notifyListeners("externalDocument", payload);
-            }
-        } catch (Exception ignored) {}
+                pendingExternalDoc = payload;
+                BackgroundReaderPlugin plugin = activePlugin;
+                if (plugin != null) {
+                    plugin.notifyListeners("externalDocument", payload);
+                }
+            } catch (Exception ignored) {}
+        }, "ExternalDocCopy").start();
     }
 
     @Override
@@ -139,6 +145,10 @@ public class BackgroundReaderPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         activePlugin = null;
+        if (localDocServer != null) {
+            localDocServer.stop();
+            localDocServer = null;
+        }
         if (voiceProbeTts != null) {
             try { voiceProbeTts.shutdown(); } catch (Exception ignored) {}
         }
@@ -266,6 +276,48 @@ public class BackgroundReaderPlugin extends Plugin {
                 groups.put(groupName, (groups.containsKey(groupName) ? groups.get(groupName) : 0) + 1);
             }
         }
+    }
+
+    @PluginMethod
+    public void prepareDocumentUrl(PluginCall call) {
+        String uriStr = call.getString("uri", "");
+        if (uriStr == null || uriStr.isEmpty()) {
+            call.reject("缺少 uri 参数");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                Uri uri = Uri.parse(uriStr);
+                // Verify URI is readable before issuing a streaming URL
+                if ("file".equals(uri.getScheme())) {
+                    File f = new File(uri.getPath() != null ? uri.getPath() : "");
+                    if (!f.exists() || !f.canRead()) {
+                        call.reject("文件不存在或无读取权限");
+                        return;
+                    }
+                } else {
+                    try (InputStream testIn = getContext().getContentResolver().openInputStream(uri)) {
+                        if (testIn == null) {
+                            call.reject("无法打开文件流");
+                            return;
+                        }
+                    }
+                }
+
+                if (localDocServer == null) {
+                    localDocServer = new LocalDocServer(getContext());
+                }
+                String url = localDocServer.registerUri(uri);
+                long size = localDocServer.resolveLength(uri);
+
+                JSObject ret = new JSObject();
+                ret.put("url", url);
+                ret.put("size", Math.max(0L, size));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("准备文档流式地址失败: " + e.getMessage());
+            }
+        }, "PrepareDocUrl").start();
     }
 
     @PluginMethod

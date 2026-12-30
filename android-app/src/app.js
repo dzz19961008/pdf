@@ -793,6 +793,55 @@ async function scanDocStatsInBackground() {
     return;
   }
 
+  // For large PDFs (> 60 pages), sample 12 evenly distributed pages to avoid fetching & holding hundreds of pages in RAM!
+  if (state.totalPages > 60) {
+    const sampleSet = new Set([1, 2, 3, state.currentPage]);
+    const steps = 9;
+    for (let i = 1; i <= steps; i++) {
+      const p = Math.min(state.totalPages, Math.max(1, Math.round((i * state.totalPages) / (steps + 1))));
+      sampleSet.add(p);
+    }
+    const samplePages = Array.from(sampleSet).filter((p) => p >= 1 && p <= state.totalPages).sort((a, b) => a - b);
+    let sumCjk = 0, sumWords = 0, sumSent = 0, counted = 0;
+
+    for (const p of samplePages) {
+      if (token !== state.docStats.scanToken || !state.pdfDoc) return;
+      try {
+        const page = await state.pdfDoc.getPage(p);
+        const tc = await page.getTextContent();
+        const raw = (tc.items || []).map((i) => i.str || '').join('');
+        const st = countSpeakableStats(raw);
+        const sentCount = Math.max(1, (raw.match(/[。！？!?]/g) || []).length);
+        state.docStats.pages.set(p, { ...st, sentences: sentCount });
+        sumCjk += st.cjk;
+        sumWords += st.words;
+        sumSent += sentCount;
+        counted += 1;
+        if (p !== state.currentPage && typeof page.cleanup === 'function') page.cleanup();
+      } catch {
+        state.docStats.pages.set(p, { cjk: 0, words: 0, sentences: 0 });
+      }
+      state.docStats.scannedPages = Math.min(state.totalPages, Math.round((counted / samplePages.length) * state.totalPages));
+      updateDurationUI();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    if (token !== state.docStats.scanToken) return;
+    const avgCjk = counted > 0 ? Math.round(sumCjk / counted) : 0;
+    const avgWords = counted > 0 ? Math.round(sumWords / counted) : 0;
+    const avgSent = counted > 0 ? Math.max(1, Math.round(sumSent / counted)) : 1;
+    for (let p = 1; p <= state.totalPages; p++) {
+      if (!state.docStats.pages.has(p)) {
+        state.docStats.pages.set(p, { cjk: avgCjk, words: avgWords, sentences: avgSent });
+      }
+    }
+    state.docStats.scannedPages = state.totalPages;
+    state.docStats.scanning = false;
+    updateDurationUI();
+    saveCurrentProgress();
+    return;
+  }
+
   for (let p = 1; p <= state.totalPages; p++) {
     if (token !== state.docStats.scanToken || !state.pdfDoc) return;
     try {
@@ -921,8 +970,7 @@ async function initNativeBridge() {
     try {
       const docType = getDocTypeByName(fileObj.fileName);
       if (!docType) return;
-      const readRes = await BackgroundReader.readUriAsBase64({ uri: fileObj.uri });
-      await openDocumentFromBuffer(base64ToArrayBuffer(readRes.base64), {
+      await openNativeUriDocument({
         docId: computeDocId(fileObj.fileName, fileObj.fileSize || 0),
         fileName: fileObj.fileName,
         uri: fileObj.uri,
@@ -1099,10 +1147,16 @@ async function renderDocumentPage(pageNum) {
   }
   els.zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
 
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  let dpr = Math.min(2, window.devicePixelRatio || 1);
   const vp = page.getViewport({ scale: state.zoom });
-  els.pdfCanvas.width = Math.floor(vp.width * dpr);
-  els.pdfCanvas.height = Math.floor(vp.height * dpr);
+  // Guard WebView GPU/RAM against giant poster/blueprint PDF pages
+  const MAX_CANVAS_PIXELS = 5_500_000;
+  const rawPixels = vp.width * vp.height * dpr * dpr;
+  if (rawPixels > MAX_CANVAS_PIXELS) {
+    dpr = Math.max(0.5, dpr * Math.sqrt(MAX_CANVAS_PIXELS / rawPixels));
+  }
+  els.pdfCanvas.width = Math.max(1, Math.floor(vp.width * dpr));
+  els.pdfCanvas.height = Math.max(1, Math.floor(vp.height * dpr));
   els.pdfCanvas.style.width = `${Math.floor(vp.width)}px`;
   els.pdfCanvas.style.height = `${Math.floor(vp.height)}px`;
 
@@ -1118,8 +1172,20 @@ async function renderDocumentPage(pageNum) {
 }
 
 async function openPage(pageNum, { resetSentence = true, initialSentenceIndex = -1, autoPlay = false } = {}) {
+  const prevPageNum = state.currentPage;
   const clamped = Math.max(1, Math.min(state.totalPages, pageNum));
   state.currentPage = clamped;
+
+  // Release previous PDF page resources & bound text cache to keep memory flat on large books
+  if (state.pdfDoc && prevPageNum >= 1 && prevPageNum !== clamped) {
+    state.pdfDoc.getPage(prevPageNum).then((pg) => {
+      try { if (typeof pg.cleanup === 'function') pg.cleanup(); } catch {}
+    }).catch(() => {});
+  }
+  while (state.pageTextCache.size > 24) {
+    const oldestKey = state.pageTextCache.keys().next().value;
+    state.pageTextCache.delete(oldestKey);
+  }
 
   els.pageInput.value = clamped;
   els.pageCount.textContent = state.totalPages;
@@ -1537,7 +1603,7 @@ async function goBackHome() {
   reloadBookshelfData();
 }
 
-async function openDocumentFromBuffer(arrayBuffer, meta, { autoPlay = false } = {}) {
+async function openDocumentSource({ arrayBuffer = null, streamUrl = '' }, meta, { autoPlay = false } = {}) {
   await stopReading(true);
   state.docStats.scanToken += 1;
   state.searchToken += 1;
@@ -1552,12 +1618,23 @@ async function openDocumentFromBuffer(arrayBuffer, meta, { autoPlay = false } = 
   try {
     if (docType === 'pdf') {
       const pdfjs = await ensurePdfJs();
-      const pdf = await pdfjs.getDocument({
-        data: arrayBuffer,
-        cMapUrl: '/pdfjs/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: '/pdfjs/standard_fonts/',
-      }).promise;
+      const loadOpts = streamUrl
+        ? {
+            url: streamUrl,
+            disableAutoFetch: true,
+            disableStream: false,
+            rangeChunkSize: 262144,
+            cMapUrl: '/pdfjs/cmaps/',
+            cMapPacked: true,
+            standardFontDataUrl: '/pdfjs/standard_fonts/',
+          }
+        : {
+            data: arrayBuffer,
+            cMapUrl: '/pdfjs/cmaps/',
+            cMapPacked: true,
+            standardFontDataUrl: '/pdfjs/standard_fonts/',
+          };
+      const pdf = await pdfjs.getDocument(loadOpts).promise;
       if (state.pdfDoc) { try { await state.pdfDoc.destroy(); } catch {} }
       state.pdfDoc = pdf;
       state.richPages = [];
@@ -1565,12 +1642,18 @@ async function openDocumentFromBuffer(arrayBuffer, meta, { autoPlay = false } = 
       loadPdfOutline();
     } else {
       if (state.pdfDoc) { try { await state.pdfDoc.destroy(); } catch {} state.pdfDoc = null; }
+      let buf = arrayBuffer;
+      if (!buf && streamUrl) {
+        const resp = await fetch(streamUrl);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        buf = await resp.arrayBuffer();
+      }
       const parsed =
         docType === 'docx'
-          ? await parseDocxBytes(arrayBuffer)
+          ? await parseDocxBytes(buf)
           : docType === 'md'
-            ? parseMarkdownBytes(arrayBuffer)
-            : parseTxtBytes(arrayBuffer);
+            ? parseMarkdownBytes(buf)
+            : parseTxtBytes(buf);
       state.richPages = parsed.pages || [];
       state.totalPages = Math.max(1, state.richPages.length);
       state.outlineItems = parsed.outline || [];
@@ -1582,7 +1665,7 @@ async function openDocumentFromBuffer(arrayBuffer, meta, { autoPlay = false } = 
     state.docId = meta.docId;
     state.fileName = meta.fileName;
     state.uri = meta.uri || '';
-    state.fileSize = meta.fileSize || arrayBuffer.byteLength;
+    state.fileSize = meta.fileSize || (arrayBuffer ? arrayBuffer.byteLength : 0);
     state.fileMtimeMs = meta.fileMtimeMs || Date.now();
     state.collectionId = existing?.collectionId ?? meta.collectionId ?? (state.activeCollectionId.startsWith('col_') ? state.activeCollectionId : '');
     state.completed = Boolean(existing?.completed);
@@ -1610,6 +1693,20 @@ async function openDocumentFromBuffer(arrayBuffer, meta, { autoPlay = false } = 
   }
 }
 
+async function openDocumentFromBuffer(arrayBuffer, meta, opts = {}) {
+  return openDocumentSource({ arrayBuffer }, meta, opts);
+}
+
+async function openNativeUriDocument(meta, { autoPlay = false } = {}) {
+  const prep = await BackgroundReader.prepareDocumentUrl({ uri: meta.uri });
+  if (!prep?.url) throw new Error('无法准备流式文件地址');
+  const mergedMeta = {
+    ...meta,
+    fileSize: meta.fileSize || prep.size || 0,
+  };
+  await openDocumentSource({ streamUrl: prep.url }, mergedMeta, { autoPlay });
+}
+
 async function openBookFromHistory(item, { autoPlay = false } = {}) {
   if (!item.uri) {
     showToast('未找到文档路径，请重新选择该文档');
@@ -1620,9 +1717,7 @@ async function openBookFromHistory(item, { autoPlay = false } = {}) {
     return;
   }
   try {
-    const res = await BackgroundReader.readUriAsBase64({ uri: item.uri });
-    const buf = base64ToArrayBuffer(res.base64);
-    await openDocumentFromBuffer(buf, item, { autoPlay });
+    await openNativeUriDocument(item, { autoPlay });
   } catch {
     showToast('无法读取该文件（可能已被移动或权限失效），请重新选择导入', 3800);
   }
@@ -1642,8 +1737,7 @@ async function pickSingleDocument() {
       return;
     }
     const docId = computeDocId(res.fileName, res.fileSize || 0);
-    const readRes = await BackgroundReader.readUriAsBase64({ uri: res.uri });
-    await openDocumentFromBuffer(base64ToArrayBuffer(readRes.base64), {
+    await openNativeUriDocument({
       docId,
       fileName: res.fileName,
       uri: res.uri,
