@@ -1,0 +1,16 @@
+node_modules/
+build/
+build-mac/
+历史进度/
+dist/.PDF语音朗读工具.old*.exe
+dist/*_新版.exe
+android-app/node_modules/
+android-app/www/
+android-app/android/build/
+android-app/android/app/build/
+android-app/android/.gradle/
+android-app/android/local.properties
+android-app/android/capacitor-cordova-android-plugins/build/
+*.log
+.DS_Store
+Thumbs.db

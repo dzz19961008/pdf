@@ -1,0 +1,9 @@
+{
+  "appId": "com.docvoicereader.app",
+  "appName": "文档语音朗读",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#f7f6f2"
+  }
+}

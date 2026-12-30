@@ -1,0 +1,96 @@
+name: Build macOS DMG
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    name: Build DMG (${{ matrix.arch_label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch_label: AppleSilicon-M芯片
+            dmg_name: 文档语音朗读工具-macOS-AppleSilicon-M芯片.dmg
+          - os: macos-15-intel
+            arch_label: Intel芯片
+            dmg_name: 文档语音朗读工具-macOS-Intel芯片.dmg
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build macOS .app and .dmg
+        env:
+          DMG_NAME: ${{ matrix.dmg_name }}
+        run: node build-mac.mjs
+
+      - name: Smoke-test built macOS binary
+        run: |
+          BIN="build-mac/文档语音朗读工具.app/Contents/MacOS/doc-voice-reader"
+          PORT=18456 "$BIN" --no-browser &
+          PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18456/api/subtitle/status >/dev/null; then
+              break
+            fi
+            sleep 0.3
+          done
+          curl -sf http://127.0.0.1:18456/api/offline/voices | head -c 300
+          echo ""
+          curl -sf http://127.0.0.1:18456/api/subtitle/status
+          echo ""
+          kill $PID || true
+
+      - name: Upload DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macOS-DMG-${{ matrix.arch_label }}
+          path: dist/${{ matrix.dmg_name }}
+          retention-days: 30
+
+  publish-release:
+    name: Publish macOS DMG Release
+    needs: build-mac
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all DMG artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.3-mac
+          name: 文档语音朗读工具 macOS 独立版 (v1.3)
+          body: |
+            双击 `.dmg` 把「文档语音朗读工具.app」拖入「应用程序」即可使用（零环境依赖，内置 Edge 在线神经语音、macOS 系统离线中文语音、酷狗同款透明桌面悬浮字幕）。
+
+            - **Apple Silicon（M1 / M2 / M3 / M4 芯片 Mac）**：下载 `文档语音朗读工具-macOS-AppleSilicon-M芯片.dmg`
+            - **Intel 芯片旧款 Mac**：下载 `文档语音朗读工具-macOS-Intel芯片.dmg`
+
+            > 首次打开若 macOS 提示未签名，打开「终端」执行 `xattr -cr /Applications/文档语音朗读工具.app` 即可一键放行。
+          files: release-files/*.dmg
+          make_latest: true

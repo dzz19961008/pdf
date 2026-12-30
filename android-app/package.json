@@ -1,0 +1,21 @@
+{
+  "name": "doc-voice-reader-android",
+  "version": "1.0.0",
+  "description": "极简多格式文档语音朗读 Android App（支持 PDF/Word/Markdown/TXT、后台息屏持续朗读、书架合集与双语音引擎）",
+  "private": true,
+  "scripts": {
+    "build:web": "node build-web.mjs",
+    "sync": "npm run build:web && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/cli": "^6.2.0",
+    "@capacitor/core": "^6.2.0",
+    "mammoth": "^1.8.0",
+    "marked": "^15.0.0",
+    "pdfjs-dist": "^4.10.38"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

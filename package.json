@@ -1,0 +1,23 @@
+{
+  "name": "pdf-reader-tts",
+  "version": "1.0.0",
+  "description": "本地 PDF 语音朗读工具（支持浏览器内置离线语音、微软 Edge 在线神经语音、语速调节与 MP3 导出）",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build:exe": "node build-exe.mjs",
+    "build:mac": "node build-mac.mjs"
+  },
+  "dependencies": {
+    "@andresaya/edge-tts": "^1.9.2",
+    "express": "^4.21.2",
+    "mammoth": "^1.13.1",
+    "marked": "^18.4.5",
+    "pdfjs-dist": "^4.10.38"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6"
+  }
+}

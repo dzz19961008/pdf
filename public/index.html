@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>文档语音朗读工具</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Cpath d='M18 16h20l10 10v22a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V20a4 4 0 0 1 4-4z' fill='%23fff'/%3E%3Cpath d='M38 16v10h10' fill='%23bfd5fc'/%3E%3Cpath d='M23 35h12M23 42h18' stroke='%232563eb' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Minimalist Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="backHomeBtn" class="btn btn-ghost btn-back hidden" type="button" title="保存进度并返回书架 (Esc)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+          <span>书架</span>
+        </button>
+
+        <div id="brandBlock" class="brand">
+          <span class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"></path>
+              <path d="M9 9h6"></path>
+              <path d="M9 13h4"></path>
+            </svg>
+          </span>
+          <span class="brand-title">文档语音朗读</span>
+        </div>
+
+        <div id="bookSwitchGroup" class="book-switch-group hidden">
+          <button id="prevBookBtn" class="btn btn-icon-sm" type="button" title="上一本">‹</button>
+          <span id="fileBadge" class="file-badge" title=""></span>
+          <button id="nextBookBtn" class="btn btn-icon-sm" type="button" title="下一本">›</button>
+        </div>
+        <span id="durationBadge" class="duration-badge hidden" title=""></span>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="toggleDrawerBtn" class="btn btn-ghost hidden" type="button" title="目录 / 搜索 / 书签 (Ctrl+F)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+            <line x1="9" y1="3" x2="9" y2="21"></line>
+          </svg>
+          <span>目录</span>
+          <span id="drawerBookmarkCount" class="tiny-count hidden">0</span>
+        </button>
+
+        <input id="fileInput" type="file" accept=".pdf,.docx,.md,.markdown,.txt,application/pdf,text/plain,text/markdown" class="sr-only" />
+        <button id="openFileBtn" class="btn btn-primary" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <span>打开文档</span>
+        </button>
+
+        <button id="exportBtn" class="btn btn-secondary hidden" type="button" title="使用 Edge 神经语音导出为 MP3 音频">
+          <span>导出 MP3</span>
+        </button>
+
+        <button id="shortcutsBtn" class="btn btn-ghost" type="button" title="使用说明与快捷键" aria-label="使用说明与快捷键">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          <span>说明</span>
+        </button>
+
+        <button id="themeBtn" class="btn btn-icon" type="button" title="切换浅色 / 深色主题" aria-label="切换浅色 / 深色主题">
+          <svg id="themeIconSun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path><path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path><path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+          <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Area -->
+    <main class="main-area" id="mainArea">
+      <!-- Home / Bookshelf View -->
+      <section id="emptyState" class="home-view">
+        <div class="home-inner">
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖拽本地文档">
+            <div class="dropzone-row">
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                  <path d="M12 18v-6"></path>
+                  <path d="m9 15 3-3 3 3"></path>
+                </svg>
+              </div>
+              <div class="dropzone-copy">
+                <h1>打开或拖入本地文档开始听书</h1>
+                <p>支持 PDF · Word (.docx) · Markdown (.md) · TXT · 自动记住进度与书架合集</p>
+              </div>
+              <div class="dropzone-actions">
+                <button id="dropSelectBtn" class="btn btn-primary" type="button">选择文档</button>
+                <button id="importFolderBtn" class="btn btn-secondary" type="button">导入文件夹</button>
+                <button id="loadDemoBtn" class="btn btn-ghost" type="button">示例试听</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Minimalist Collections & Bookshelf -->
+          <div id="historySection" class="history-section">
+            <div class="collections-bar">
+              <div id="collectionTabs" class="collection-tabs" role="tablist"></div>
+              <div id="collectionActions" class="collection-actions hidden">
+                <button id="renameCollectionBtn" class="link-btn" type="button">重命名</button>
+                <button id="deleteCollectionBtn" class="link-btn link-danger" type="button">解散</button>
+              </div>
+            </div>
+
+            <div class="shelf-toolbar">
+              <div class="shelf-toolbar-left">
+                <input id="shelfSearchInput" class="shelf-search" type="search" placeholder="筛选书名..." autocomplete="off" />
+                <label class="toggle-chip compact">
+                  <input id="unreadOnlyToggle" type="checkbox" />
+                  <span>仅看未读</span>
+                </label>
+              </div>
+              <div class="shelf-toolbar-right">
+                <select id="shelfSortSelect" class="select-input select-compact" aria-label="排序方式">
+                  <option value="recent">最近阅读</option>
+                  <option value="name-asc">按名称 A → Z</option>
+                  <option value="name-desc">按名称 Z → A</option>
+                  <option value="added-desc">按添加时间</option>
+                  <option value="mtime-desc">按文件时间</option>
+                </select>
+                <button id="batchModeBtn" class="btn btn-sm btn-ghost" type="button" title="批量管理：单选、多选、全选、批量移动或清除">
+                  批量管理
+                </button>
+                <button id="openHistoryFolderBtn" class="link-btn" type="button" title="打开本地历史进度文件夹">
+                  历史进度文件夹 ↗
+                </button>
+              </div>
+            </div>
+
+            <!-- Minimalist Batch Action Bar (visible in batch mode) -->
+            <div id="batchActionBar" class="batch-bar hidden">
+              <div class="batch-bar-left">
+                <button id="batchSelectAllBtn" class="btn btn-sm btn-secondary" type="button">全选当前</button>
+                <span id="batchSelectedCount" class="batch-count">已选 0 本（支持 Shift 连选，或直接拖动卡片到上方合集）</span>
+              </div>
+              <div class="batch-bar-right">
+                <button id="batchMoveBtn" class="btn btn-sm btn-secondary" type="button" disabled>移至合集</button>
+                <button id="batchDeleteBtn" class="btn btn-sm btn-danger" type="button" disabled title="仅清除书架记录，不删除原文件">批量清除</button>
+                <button id="batchExitBtn" class="btn btn-sm btn-ghost" type="button">完成</button>
+              </div>
+            </div>
+
+            <div id="historyGrid" class="history-grid"></div>
+            <div id="historyEmptyHint" class="history-empty hidden">
+              还没有阅读记录。选择 PDF 或导入文件夹后，进度与合集会自动保存在程序同级的「历史进度」文件夹中。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Reading Workspace -->
+      <section id="workspace" class="workspace hidden">
+        <!-- Collapsible Left Side Drawer: Outline / Search / Bookmarks -->
+        <aside id="sideDrawer" class="side-drawer hidden" aria-label="导航侧边栏">
+          <div class="drawer-header">
+            <div class="drawer-tabs" role="tablist">
+              <button class="drawer-tab active" data-tab="outline" type="button" role="tab">目录</button>
+              <button class="drawer-tab" data-tab="search" type="button" role="tab">搜索</button>
+              <button class="drawer-tab" data-tab="bookmarks" type="button" role="tab">
+                书签 <span id="tabBookmarkCount" class="tab-count hidden">0</span>
+              </button>
+            </div>
+            <button id="closeDrawerBtn" class="btn btn-icon-sm" type="button" title="收起侧边栏" aria-label="收起侧边栏">✕</button>
+          </div>
+
+          <!-- Tab 1: Outline -->
+          <div id="drawerTabOutline" class="drawer-panel">
+            <div id="outlineList" class="drawer-list"></div>
+          </div>
+
+          <!-- Tab 2: Full-Text Search -->
+          <div id="drawerTabSearch" class="drawer-panel hidden">
+            <div class="search-box">
+              <input id="searchInput" type="search" placeholder="搜索全书关键词，回车开始..." autocomplete="off" />
+              <button id="searchRunBtn" class="btn btn-sm btn-primary" type="button">搜索</button>
+            </div>
+            <div id="searchMeta" class="search-meta">输入关键词检索全部页面</div>
+            <div id="searchResults" class="drawer-list"></div>
+          </div>
+
+          <!-- Tab 3: Bookmarks -->
+          <div id="drawerTabBookmarks" class="drawer-panel hidden">
+            <div class="bookmarks-bar">
+              <span id="bookmarksSummary" class="bookmarks-summary">0 条摘录</span>
+              <button id="exportBookmarksBtn" class="btn btn-sm btn-ghost" type="button" disabled title="导出全部收藏句子为 Markdown 笔记">
+                导出 Markdown
+              </button>
+            </div>
+            <div id="bookmarksList" class="drawer-list"></div>
+          </div>
+        </aside>
+
+        <!-- Center Pane: PDF Preview -->
+        <div id="pdfPane" class="pane pdf-pane">
+          <div class="pane-toolbar">
+            <div class="toolbar-group">
+              <button id="prevPageBtn" class="btn btn-sm btn-ghost" type="button" title="上一页 (PageUp)">上一页</button>
+              <div class="page-jump">
+                <input id="pageInput" type="number" min="1" value="1" aria-label="页码" />
+                <span class="page-total">/ <span id="pageCount">0</span></span>
+              </div>
+              <button id="nextPageBtn" class="btn btn-sm btn-ghost" type="button" title="下一页 (PageDown)">下一页</button>
+            </div>
+            <div class="toolbar-group">
+              <button id="zoomOutBtn" class="btn btn-sm btn-icon-sm" type="button" title="缩小">−</button>
+              <span id="zoomLabel" class="zoom-label">100%</span>
+              <button id="zoomInBtn" class="btn btn-sm btn-icon-sm" type="button" title="放大">+</button>
+              <button id="zoomFitBtn" class="btn btn-sm btn-ghost" type="button" title="适应宽度">适宽</button>
+            </div>
+          </div>
+
+          <div id="pdfCanvasWrap" class="pdf-canvas-wrap">
+            <canvas id="pdfCanvas"></canvas>
+            <article id="docHtmlView" class="doc-html-view hidden"></article>
+            <div id="demoPreviewNotice" class="demo-preview-notice hidden">
+              <p>当前为示例文本试听模式，点击右上角「打开文档」可加载 PDF、Word、Markdown 或 TXT 文档并同步预览。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Drag Resizer -->
+        <div id="paneResizer" class="pane-resizer" title="拖动调整左右宽度"></div>
+
+        <!-- Right Pane: Extracted Sentences Reader -->
+        <div class="pane text-pane">
+          <div class="pane-toolbar">
+            <div class="toolbar-group">
+              <span id="textPaneTitle" class="pane-title">第 1 页</span>
+              <span id="sentenceCountBadge" class="subtle-badge">0 句</span>
+              <span id="pageDurationBadge" class="subtle-badge duration-pill hidden">本页约 0 秒</span>
+            </div>
+            <div class="toolbar-group">
+              <!-- Clean Filter Popover Menu -->
+              <div class="popover-wrap">
+                <button id="filterMenuBtn" class="btn btn-sm btn-ghost" type="button" aria-expanded="false">
+                  <span id="filterMenuLabel">过滤</span>
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                  </svg>
+                </button>
+                <div id="filterPopover" class="popover-menu hidden" role="menu">
+                  <div class="popover-title">朗读降噪与排版</div>
+                  <label class="popover-item">
+                    <input id="skipUrlsToggle" type="checkbox" checked />
+                    <span>跳过网址链接</span>
+                  </label>
+                  <label class="popover-item">
+                    <input id="skipHeaderFooterToggle" type="checkbox" checked />
+                    <span>跳过页眉页脚与页码</span>
+                  </label>
+                  <label class="popover-item">
+                    <input id="skipMetaToggle" type="checkbox" checked />
+                    <span>跳过元信息行 (title / fetched)</span>
+                  </label>
+                  <label class="popover-item">
+                    <input id="skipCodeToggle" type="checkbox" checked />
+                    <span>跳过代码段与符号堆</span>
+                  </label>
+                  <div class="popover-divider"></div>
+                  <label class="popover-item">
+                    <input id="smartJoinToggle" type="checkbox" checked />
+                    <span>智能合并 PDF 断行</span>
+                  </label>
+                </div>
+              </div>
+
+              <label class="toggle-chip" title="朗读时自动将当前句子滚动到视野中央">
+                <input id="autoScrollToggle" type="checkbox" checked />
+                <span>跟随</span>
+              </label>
+              <button id="copyTextBtn" class="btn btn-sm btn-ghost" type="button" title="复制当前页文本">复制</button>
+            </div>
+          </div>
+
+          <div id="textContainer" class="text-container">
+            <div id="sentenceList" class="sentence-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Sticky Player Dock -->
+    <footer class="player-dock">
+      <div class="player-row player-row-main">
+        <!-- Playback buttons -->
+        <div class="playback-controls">
+          <button id="prevSentBtn" class="ctrl-btn" type="button" title="上一句 (←)" aria-label="上一句" disabled>
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+          </button>
+
+          <button id="playPauseBtn" class="ctrl-btn ctrl-btn-primary" type="button" title="播放 / 暂停 (空格)" aria-label="播放或暂停" disabled>
+            <svg id="playIcon" viewBox="0 0 24 24" width="21" height="21" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <svg id="pauseIcon" class="hidden" viewBox="0 0 24 24" width="21" height="21" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+            <span id="loadingSpinner" class="spinner hidden" aria-hidden="true"></span>
+          </button>
+
+          <button id="stopBtn" class="ctrl-btn" type="button" title="停止朗读" aria-label="停止朗读" disabled>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+          </button>
+
+          <button id="nextSentBtn" class="ctrl-btn" type="button" title="下一句 (→)" aria-label="下一句" disabled>
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+          </button>
+        </div>
+
+        <!-- Progress info -->
+        <div class="progress-block">
+          <div class="progress-meta">
+            <span id="progressStatus">请选择本地文档或从书架继续阅读</span>
+            <span id="progressCounter" class="progress-counter"></span>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div id="progressBar" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <!-- Speed Controls -->
+        <div class="speed-control-box" aria-label="语速调节">
+          <div class="speed-header">
+            <span class="control-label">语速</span>
+            <span id="speedValueBadge" class="speed-badge">1.00x</span>
+          </div>
+          <div class="speed-controls-inner">
+            <input
+              id="speedSlider"
+              type="range"
+              min="0.5"
+              max="5.0"
+              step="0.05"
+              value="1.0"
+              aria-label="拖动调节语速"
+              title="拖动精细调节语速 (0.5x – 5.0x)，快捷键 [ / ]"
+            />
+            <div class="speed-presets" id="speedPresets">
+              <button type="button" class="speed-preset active" data-speed="1">1.0x</button>
+              <button type="button" class="speed-preset" data-speed="1.5">1.5x</button>
+              <button type="button" class="speed-preset" data-speed="2">2.0x</button>
+              <button type="button" class="speed-preset" data-speed="3">3.0x</button>
+              <button type="button" class="speed-preset" data-speed="5">5.0x</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Engine, Voice, Volume, Sleep Timer row -->
+      <div class="player-row player-row-secondary">
+        <div class="engine-switch" role="tablist" aria-label="语音引擎选择">
+          <button id="engineEdgeBtn" class="engine-tab active" type="button" role="tab" aria-selected="true">
+            <span class="dot dot-online" id="edgeOnlineDot"></span>
+            Edge 神经语音
+          </button>
+          <button id="engineBrowserBtn" class="engine-tab" type="button" role="tab" aria-selected="false">
+            <span class="dot dot-offline"></span>
+            离线语音
+          </button>
+        </div>
+
+        <div class="voice-picker">
+          <label for="voiceSelect" class="control-label">音色</label>
+          <select id="voiceSelect" class="select-input">
+            <option value="zh-CN-XiaoxiaoNeural">晓晓 · 温暖自然 (女声 / 普通话)</option>
+          </select>
+        </div>
+
+        <div class="volume-control">
+          <label for="volumeSlider" class="control-label">音量</label>
+          <input id="volumeSlider" type="range" min="0" max="1" step="0.05" value="1" aria-label="调节音量" />
+          <span id="volumeLabel" class="mini-value">100%</span>
+        </div>
+
+        <label class="toggle-chip compact" title="当前页朗读完毕后自动翻到下一页继续朗读">
+          <input id="autoNextPageToggle" type="checkbox" checked />
+          <span>连播下页</span>
+        </label>
+
+        <label class="toggle-chip compact" title="读完本书最后一页后，按当前排序自动连播合集内的下一本书">
+          <input id="autoNextBookToggle" type="checkbox" checked />
+          <span>连播下本</span>
+        </label>
+
+        <!-- Desktop Floating Subtitle Toggle -->
+        <button id="desktopSubtitleBtn" class="btn btn-sm btn-ghost sleep-btn" type="button" title="开启 / 关闭桌面悬浮字幕（后台最小化也置顶显示）">
+          <span>词 字幕</span>
+        </button>
+
+        <!-- Minimal Sleep Timer -->
+        <div class="popover-wrap popover-up">
+          <button id="sleepTimerBtn" class="btn btn-sm btn-ghost sleep-btn" type="button" title="听书定时停止">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="13" r="8"></circle>
+              <polyline points="12 9 12 13 15 15"></polyline>
+              <path d="M5 3 2 6"></path>
+              <path d="m22 6-3-3"></path>
+            </svg>
+            <span id="sleepTimerLabel">定时</span>
+          </button>
+          <div id="sleepPopover" class="popover-menu popover-menu-up hidden" role="menu">
+            <div class="popover-title">听书定时停止</div>
+            <button class="popover-action" data-sleep="off" type="button">关闭定时</button>
+            <button class="popover-action" data-sleep="15" type="button">15 分钟后停止</button>
+            <button class="popover-action" data-sleep="30" type="button">30 分钟后停止</button>
+            <button class="popover-action" data-sleep="45" type="button">45 分钟后停止</button>
+            <button class="popover-action" data-sleep="60" type="button">60 分钟后停止</button>
+            <div class="popover-divider"></div>
+            <button class="popover-action" data-sleep="page" type="button">读完当前页停止</button>
+          </div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- MP3 Export Modal -->
+  <div id="exportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="exportModalTitle">导出为 MP3 音频</h2>
+        <button id="closeExportModalBtn" class="btn btn-icon-sm" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">将使用微软 Edge 在线神经语音按当前语速与降噪规则合成高质量 MP3 文件。</p>
+
+        <div class="form-row">
+          <label class="form-label">导出范围</label>
+          <div class="radio-group">
+            <label class="radio-option">
+              <input type="radio" name="exportScope" value="current" checked />
+              <span>仅当前页（第 <span id="exportCurPageNum">1</span> 页）</span>
+            </label>
+            <label class="radio-option">
+              <input type="radio" name="exportScope" value="range" />
+              <span>指定页码范围：</span>
+              <input id="exportStartPage" type="number" min="1" value="1" class="page-range-input" />
+              <span>至</span>
+              <input id="exportEndPage" type="number" min="1" value="1" class="page-range-input" />
+              <span>页</span>
+            </label>
+            <label class="radio-option">
+              <input type="radio" name="exportScope" value="all" />
+              <span>全部页面（共 <span id="exportTotalPageNum">1</span> 页）</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-row export-summary-box">
+          <div><span>使用音色：</span><strong id="exportVoiceLabel">晓晓</strong></div>
+          <div><span>朗读语速：</span><strong id="exportSpeedLabel">1.00x</strong></div>
+        </div>
+
+        <div id="exportProgressBox" class="export-progress-box hidden">
+          <div class="export-progress-head">
+            <span id="exportProgressText">正在准备合成...</span>
+            <span id="exportProgressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="exportProgressFill" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="cancelExportBtn" class="btn btn-secondary" type="button">取消</button>
+        <button id="startExportBtn" class="btn btn-primary" type="button">开始生成并下载 MP3</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import Folder Modal -->
+  <div id="importFolderModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="importFolderTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="importFolderTitle">导入文件夹到书架</h2>
+        <button id="closeImportModalBtn" class="btn btn-icon-sm" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="importFolderSummary" class="modal-desc"></p>
+
+        <div class="form-row">
+          <label class="form-label">导入方式</label>
+          <div class="radio-group">
+            <label class="radio-option">
+              <input type="radio" name="importMode" value="by-folder" checked />
+              <span>按文件夹区分，分别添加到对应目录</span>
+            </label>
+            <div id="importGroupsPreview" class="import-preview-chips"></div>
+
+            <label class="radio-option">
+              <input type="radio" name="importMode" value="single" />
+              <span>全部合并放到同一个合集目录里</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="singleTargetBox" class="single-target-box hidden">
+          <div class="form-row-inline">
+            <label class="radio-option">
+              <input type="radio" name="singleTargetType" value="new" checked />
+              <span>新建合集：</span>
+            </label>
+            <input id="importNewColName" type="text" class="text-input" placeholder="输入书架合集名称" />
+          </div>
+          <div class="form-row-inline" id="importExistingColRow">
+            <label class="radio-option">
+              <input type="radio" name="singleTargetType" value="existing" />
+              <span>已有合集：</span>
+            </label>
+            <select id="importExistingColSelect" class="select-input"></select>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelImportBtn" class="btn btn-secondary" type="button">取消</button>
+        <button id="confirmImportBtn" class="btn btn-primary" type="button">确认导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create / Rename Collection Modal -->
+  <div id="collectionModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="collectionModalTitle">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h2 id="collectionModalTitle">新建书架合集</h2>
+        <button id="closeColModalBtn" class="btn btn-icon-sm" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <input id="collectionNameInput" type="text" class="text-input text-input-full" placeholder="例如：AI 大模型资料合集" maxlength="50" />
+      </div>
+      <div class="modal-footer">
+        <button id="cancelColModalBtn" class="btn btn-secondary" type="button">取消</button>
+        <button id="confirmColModalBtn" class="btn btn-primary" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Move Book to Collection Modal -->
+  <div id="moveCollectionModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="moveColTitle">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h2 id="moveColTitle">移动到合集</h2>
+        <button id="closeMoveColBtn" class="btn btn-icon-sm" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="moveColBookName" class="modal-desc"></p>
+        <div id="moveColOptions" class="move-col-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-App User Guide & Shortcuts Modal -->
+  <div id="shortcutsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle">
+    <div class="modal-card modal-card-guide">
+      <div class="modal-header">
+        <h2 id="shortcutsModalTitle">使用说明与快捷键</h2>
+        <button id="closeShortcutsBtn" class="btn btn-icon-sm" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="guide-tabs" role="tablist">
+        <button class="guide-tab active" data-guide-tab="start" type="button" role="tab">快速上手</button>
+        <button class="guide-tab" data-guide-tab="shelf" type="button" role="tab">书架与合集</button>
+        <button class="guide-tab" data-guide-tab="read" type="button" role="tab">朗读与降噪</button>
+        <button class="guide-tab" data-guide-tab="keys" type="button" role="tab">快捷键</button>
+      </div>
+      <div class="modal-body guide-body">
+        <!-- Tab 1: Quick Start -->
+        <div class="guide-panel" data-guide-panel="start">
+          <div class="guide-item">
+            <div class="guide-item-title">支持 4 种常见文档格式</div>
+            <p>支持 <strong>PDF (.pdf)</strong>、<strong>Word (.docx)</strong>、<strong>Markdown (.md)</strong>、<strong>纯文本 (.txt，自动识别 UTF-8 / GBK 编码)</strong>。可点「打开文档」、直接把文件拖进窗口，或点「导入文件夹」批量扫描。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-item-title">自动保存进度，不占额外硬盘</div>
+            <p>通过弹窗打开的文档只记录原路径，不复制大文件；所有进度、合集与书签都保存在程序同级的 <code>历史进度</code> 文件夹中。若原文件被移动，点击书架卡片即可重新定位并保留原进度。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-item-title">随时返回书架 &amp; 关窗自动退出</div>
+            <p>阅读时点击左上角 <strong>「‹ 书架」</strong> 自动保存当前句进度并回到首页；关闭软件窗口后后台服务会自动退出，不残留进程。</p>
+          </div>
+        </div>
+
+        <!-- Tab 2: Bookshelf & Collections -->
+        <div class="guide-panel hidden" data-guide-panel="shelf">
+          <div class="guide-item">
+            <div class="guide-item-title">导入文件夹（两种整理模式）</div>
+            <p>点击首页 <strong>「导入文件夹」</strong> 后，可选择「按文件夹区分，自动按子目录建合集」或「全部合并到同一个合集目录」。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-item-title">拖拽移动分组</div>
+            <p>直接按住任意书籍卡片<strong>拖到顶部合集标签</strong>上松手，即可秒移入该合集（拖拽时会自动出现「移出合集 / 未分组」投放区）。多选后拖一张卡片可一次拖走全部选中书籍。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-item-title">批量管理（单选 / 多选 / 全选 / 批量清除）</div>
+            <p>点击书架右上角 <strong>「批量管理」</strong>（或悬停卡片点左上角勾选框）进入多选模式：支持单选、多选、<code>Shift</code> 连续区间选、全选当前视图，一键批量移合集或批量清除记录（<strong>绝不删除电脑原文件</strong>）。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-item-title">排序、快筛与合集连播</div>
+            <p>支持按最近阅读、名称自然序（第2章排在第10章前）、添加时间、文件时间排序；勾选底部「连播下本」，听完本书后自动标记 <strong>✓ 已读</strong> 并无缝续播合集下一本，顶部 <code>‹</code> <code>›</code> 也可随时切书。</p>
+          </div>
+        </div>
+
+        <!-- Tab 3: Reading & Denoising -->
+        <div class="guide-panel hidden" data-guide-panel="read">
+          <div class="guide-item">
+            <div class="guide-item-title">双语音引擎 &amp; 0.5x – 5.0x 调速</div>
+            <p><strong>Edge 神经语音</strong>（联网，23 款精选中文标注音色，不依赖 Edge 浏览器）与 <strong>离线语音</strong>（Windows 系统原生离线发声，无需联网）。播放中拖动滑块或点 <code>1.0x – 5.0x</code> 实时生效，顶部全篇/剩余预计时长同步换算。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-item-title">智能降噪过滤（「过滤 ▾」菜单）</div>
+            <p>默认自动跳过冗长网址（如 <code>source: https://...</code>）、页眉页脚与页码、元信息行（如 <code>fetched:</code>）及代码段，点右侧栏「过滤」可随时单独开关；同时支持智能合并 PDF 断行。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-item-title">桌面悬浮字幕（酷狗同款透明歌词）</div>
+            <p>点击底部 <strong>「词 字幕」</strong> 开启纯透明置顶桌面字幕（最小化软件也能悬浮显示）。鼠标悬停可调字号 <code>A-/A+</code>、按 <code>色</code> 切换 4 套配色、按 <code>锁</code> 开启鼠标穿透不挡办公、按住自由拖动位置。</p>
+          </div>
+          <div class="guide-item">
+            <div class="guide-item-title">目录、全文搜索、书签笔记、定时与 MP3 导出</div>
+            <p>点击顶部 <strong>「目录」</strong> 展开左侧抽屉：看章节目录、搜全书关键词、管理悬停句子 <code>☆</code> 收藏的书签并一键导出 Markdown 笔记。底部 <strong>「定时」</strong> 可设 15–60 分钟或本页读完停止；顶部 <strong>「导出 MP3」</strong> 可将选定页码合成音频下载。</p>
+          </div>
+        </div>
+
+        <!-- Tab 4: Shortcuts -->
+        <div class="guide-panel hidden" data-guide-panel="keys">
+          <ul class="shortcut-list">
+            <li><span>播放 / 暂停</span><kbd>Space</kbd></li>
+            <li><span>上一句 / 下一句</span><span><kbd>←</kbd> <kbd>→</kbd></span></li>
+            <li><span>减慢 / 加快语速</span><span><kbd>[</kbd> <kbd>]</kbd></span></li>
+            <li><span>恢复 1.0x 原速</span><kbd>\</kbd></li>
+            <li><span>收藏当前句书签</span><kbd>B</kbd></li>
+            <li><span>全文关键词搜索</span><span><kbd>Ctrl</kbd> + <kbd>F</kbd></span></li>
+            <li><span>上一页 / 下一页</span><span><kbd>PageUp</kbd> <kbd>PageDown</kbd></span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Drag Overlay -->
+  <div id="dragOverlay" class="drag-overlay hidden">
+    <div class="drag-overlay-box">松开鼠标即可打开文档（PDF / Word / MD / TXT）</div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
