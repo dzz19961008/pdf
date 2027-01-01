@@ -48,7 +48,7 @@
           <span id="drawerBookmarkCount" class="tiny-count hidden">0</span>
         </button>
 
-        <input id="fileInput" type="file" accept=".pdf,.epub,.docx,.md,.markdown,.txt,application/pdf,application/epub+zip,text/plain,text/markdown" class="sr-only" />
+        <input id="fileInput" type="file" accept=".pdf,.html,.htm,.epub,.docx,.md,.markdown,.txt,application/pdf,text/html,application/epub+zip,text/plain,text/markdown" class="sr-only" />
         <button id="openFileBtn" class="btn btn-primary" type="button">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -107,7 +107,7 @@
               </div>
               <div class="dropzone-copy">
                 <h1>打开或拖入本地文档开始听书</h1>
-                <p>支持 PDF · EPUB · Word (.docx) · Markdown (.md) · TXT · 自动记住进度与书架合集</p>
+                <p>支持 PDF · HTML 交互看板 · EPUB · Word (.docx) · Markdown (.md) · TXT · 自动记住进度</p>
               </div>
               <div class="dropzone-actions">
                 <button id="dropSelectBtn" class="btn btn-primary" type="button">选择文档</button>
@@ -233,12 +233,14 @@
               <button id="zoomOutBtn" class="btn btn-sm btn-icon-sm" type="button" title="缩小">−</button>
               <span id="zoomLabel" class="zoom-label">100%</span>
               <button id="zoomInBtn" class="btn btn-sm btn-icon-sm" type="button" title="放大">+</button>
-              <button id="zoomFitBtn" class="btn btn-sm btn-ghost" type="button" title="适应宽度">适宽</button>
+              <button id="zoomFitBtn" class="btn btn-sm btn-ghost" type="button" title="适应宽度 / 100%">适宽</button>
+              <button id="fullPreviewBtn" class="btn btn-sm btn-ghost" type="button" title="展开左侧为全宽交互视图 / 恢复左右分栏">全宽交互</button>
             </div>
           </div>
 
           <div id="pdfCanvasWrap" class="pdf-canvas-wrap">
             <canvas id="pdfCanvas"></canvas>
+            <iframe id="htmlLiveFrame" class="html-live-frame hidden" title="HTML 交互预览" allow="fullscreen; clipboard-read; clipboard-write" allowfullscreen></iframe>
             <article id="docHtmlView" class="doc-html-view hidden"></article>
             <div id="demoPreviewNotice" class="demo-preview-notice hidden">
               <p>当前为示例文本试听模式，点击右上角「打开文档」可加载 PDF、Word、Markdown 或 TXT 文档并同步预览。</p>
@@ -633,8 +635,8 @@
         <!-- Tab 1: Quick Start -->
         <div class="guide-panel" data-guide-panel="start">
           <div class="guide-item">
-            <div class="guide-item-title">支持 5 种常见文档格式</div>
-            <p>支持 <strong>PDF (.pdf)</strong>、<strong>EPUB 电子书 (.epub)</strong>、<strong>Word (.docx)</strong>、<strong>Markdown (.md)</strong>、<strong>纯文本 (.txt，自动识别 UTF-8 / GBK)</strong>。点「打开文档」、拖进窗口、或「导入文件夹」批量扫描均可。</p>
+            <div class="guide-item-title">支持 6 种格式（含交互式 HTML 看板与流程图）</div>
+            <p>支持 <strong>PDF (.pdf)</strong>、<strong>HTML 交互网页/架构看板 (.html / .htm，完整保留 CSS 排版、本地图片及嵌套流程图交互，点「全宽交互」可铺满全屏边点图边听)</strong>、<strong>EPUB (.epub)</strong>、<strong>Word (.docx)</strong>、<strong>Markdown (.md)</strong>、<strong>TXT</strong>。</p>
           </div>
           <div class="guide-item">
             <div class="guide-item-title">局域网电脑 ↔ 手机扫码传书与同步进度</div>
@@ -761,7 +763,7 @@
 
   <!-- Drag Overlay -->
   <div id="dragOverlay" class="drag-overlay hidden">
-    <div class="drag-overlay-box">松开鼠标即可打开文档（PDF / EPUB / Word / MD / TXT）</div>
+    <div class="drag-overlay-box">松开鼠标即可打开文档（PDF / HTML / EPUB / Word / MD / TXT）</div>
   </div>
 
   <!-- Toast Notification -->

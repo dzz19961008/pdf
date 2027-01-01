@@ -7,8 +7,11 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 
+import androidx.documentfile.provider.DocumentFile;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -18,7 +21,10 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -27,18 +33,33 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 极轻量本地回环 HTTP Range 流式文件服务器（127.0.0.1 随机空闲端口）
+ * 极轻量本地回环 HTTP Range + HTML 目录沙箱资源服务器（127.0.0.1 随机空闲端口）
  *
- * 彻底解决安卓打开大 PDF / Word / TXT / MD 闪退问题：
- * - 不再把整份文档一次性读进 Java 内存并转成 Base64 跨 Capacitor 桥传输（此前会造成 6~8 倍内存膨胀直接 OOM）
- * - 支持 HTTP 206 Partial Content（Range 随机定位）与 64KB 分块流式读取
- * - PDF.js 配合 disableAutoFetch=true 可按当前阅读页按需拉取 256KB 分片，几百 MB 的大 PDF 也能秒开且 Java 堆占用 < 1MB
+ * 1. 大 PDF 按需分片流式加载（HTTP 206 Partial Content，Java 堆 < 1MB，彻底杜绝 OOM）
+ * 2. HTML 交互看板/流程图完整支持：
+ *    - 自动返回准确的 Web MIME 类型（text/html、application/javascript、text/css、image/svg+xml 等）
+ *    - 自动剔除破坏相对路径的残留 <base href="file:///..."> 标签
+ *    - 若文档来自「导入文件夹」（带 SAF treeUri）或本地目录，自动解析 ./子图谱.html、./图片.png、../兄弟资源
  */
 public class LocalDocServer {
     private static final int CHUNK_SIZE = 65536;
 
+    public static class DocEntry {
+        public final Uri uri;
+        public final String fileName;
+        public final Uri treeUri;
+        public final String relDir;
+
+        public DocEntry(Uri uri, String fileName, Uri treeUri, String relDir) {
+            this.uri = uri;
+            this.fileName = fileName != null ? fileName : "document";
+            this.treeUri = treeUri;
+            this.relDir = relDir != null ? relDir : "";
+        }
+    }
+
     private final Context appContext;
-    private final Map<String, Uri> tokenToUri = new ConcurrentHashMap<>();
+    private final Map<String, DocEntry> tokenToEntry = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newCachedThreadPool();
 
     private ServerSocket serverSocket;
@@ -72,13 +93,20 @@ public class LocalDocServer {
     }
 
     public String registerUri(Uri uri) throws IOException {
+        return registerDocument(uri, "document", null, "");
+    }
+
+    public String registerDocument(Uri uri, String fileName, Uri treeUri, String relDir) throws IOException {
         ensureStarted();
-        // Keep map bounded so stale tokens never accumulate
-        if (tokenToUri.size() > 64) {
-            tokenToUri.clear();
+        if (tokenToEntry.size() > 64) {
+            tokenToEntry.clear();
         }
         String token = UUID.randomUUID().toString().replace("-", "");
-        tokenToUri.put(token, uri);
+        tokenToEntry.put(token, new DocEntry(uri, fileName, treeUri, relDir));
+        String lower = (fileName != null ? fileName : "").toLowerCase(Locale.US);
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+            return "http://127.0.0.1:" + port + "/doc/" + token + "/__dir__/" + Uri.encode(fileName);
+        }
         return "http://127.0.0.1:" + port + "/doc/" + token;
     }
 
@@ -109,11 +137,85 @@ public class LocalDocServer {
 
     public synchronized void stop() {
         running = false;
-        tokenToUri.clear();
+        tokenToEntry.clear();
         if (serverSocket != null) {
             try { serverSocket.close(); } catch (Exception ignored) {}
             serverSocket = null;
         }
+    }
+
+    private static String guessMimeType(String name) {
+        if (name == null) return "application/octet-stream";
+        String l = name.toLowerCase(Locale.US);
+        if (l.endsWith(".html") || l.endsWith(".htm")) return "text/html; charset=utf-8";
+        if (l.endsWith(".css")) return "text/css; charset=utf-8";
+        if (l.endsWith(".js") || l.endsWith(".mjs") || l.endsWith(".cjs")) return "application/javascript; charset=utf-8";
+        if (l.endsWith(".json") || l.endsWith(".map")) return "application/json; charset=utf-8";
+        if (l.endsWith(".svg")) return "image/svg+xml";
+        if (l.endsWith(".png")) return "image/png";
+        if (l.endsWith(".jpg") || l.endsWith(".jpeg")) return "image/jpeg";
+        if (l.endsWith(".gif")) return "image/gif";
+        if (l.endsWith(".webp")) return "image/webp";
+        if (l.endsWith(".ico")) return "image/x-icon";
+        if (l.endsWith(".woff2")) return "font/woff2";
+        if (l.endsWith(".woff")) return "font/woff";
+        if (l.endsWith(".ttf")) return "font/ttf";
+        if (l.endsWith(".wasm")) return "application/wasm";
+        if (l.endsWith(".pdf")) return "application/pdf";
+        if (l.endsWith(".txt") || l.endsWith(".md")) return "text/plain; charset=utf-8";
+        return "application/octet-stream";
+    }
+
+    private Uri resolveTargetUri(DocEntry entry, String subPath) {
+        if (subPath == null || subPath.isEmpty()) return entry.uri;
+        if (subPath.equals("__dir__/" + entry.fileName) || subPath.equals("__dir__")) {
+            return entry.uri;
+        }
+
+        // Combine entry.relDir with requested subPath and normalize ".."
+        String baseRel = subPath.startsWith("__dir__/")
+            ? (entry.relDir.isEmpty() ? subPath.substring("__dir__/".length()) : entry.relDir + "/" + subPath.substring("__dir__/".length()))
+            : subPath;
+
+        String[] rawSegs = baseRel.split("/");
+        List<String> cleanSegs = new ArrayList<>();
+        for (String seg : rawSegs) {
+            if (seg == null || seg.isEmpty() || ".".equals(seg)) continue;
+            if ("..".equals(seg)) {
+                if (cleanSegs.isEmpty()) return null; // Prevent escaping authorized folder
+                cleanSegs.remove(cleanSegs.size() - 1);
+            } else {
+                cleanSegs.add(seg);
+            }
+        }
+        if (cleanSegs.isEmpty()) return null;
+
+        // 1. If imported via SAF folder (treeUri present), walk DocumentFile tree
+        if (entry.treeUri != null) {
+            try {
+                DocumentFile cur = DocumentFile.fromTreeUri(appContext, entry.treeUri);
+                for (String seg : cleanSegs) {
+                    if (cur == null) return null;
+                    cur = cur.findFile(seg);
+                }
+                if (cur != null && cur.isFile()) return cur.getUri();
+            } catch (Exception ignored) {}
+        }
+
+        // 2. If file:// URI inside app-private imported_docs directory, allow within same directory
+        if ("file".equals(entry.uri.getScheme()) && entry.uri.getPath() != null && subPath.startsWith("__dir__/")) {
+            try {
+                File baseDir = new File(entry.uri.getPath()).getParentFile();
+                if (baseDir != null) {
+                    File target = new File(baseDir, subPath.substring("__dir__/".length())).getCanonicalFile();
+                    String baseCanon = baseDir.getCanonicalPath();
+                    if (target.getPath().startsWith(baseCanon + File.separator) && target.isFile()) {
+                        return Uri.fromFile(target);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return null;
     }
 
     private void handleClient(Socket socket) {
@@ -130,9 +232,9 @@ public class LocalDocServer {
             String[] parts = requestLine.split(" ");
             if (parts.length < 2) return;
             String method = parts[0].toUpperCase(Locale.US);
-            String path = parts[1];
-            int qIdx = path.indexOf('?');
-            if (qIdx >= 0) path = path.substring(0, qIdx);
+            String reqPath = parts[1];
+            int qIdx = reqPath.indexOf('?');
+            if (qIdx >= 0) reqPath = reqPath.substring(0, qIdx);
 
             String rangeHeader = null;
             String headerLine;
@@ -156,21 +258,49 @@ public class LocalDocServer {
                 return;
             }
 
-            if (!path.startsWith("/doc/")) {
+            if (!reqPath.startsWith("/doc/")) {
                 writeSimpleStatus(out, "404 Not Found");
                 return;
             }
 
-            String token = path.substring("/doc/".length());
-            Uri uri = tokenToUri.get(token);
-            if (uri == null) {
+            String rest = reqPath.substring("/doc/".length());
+            int slashIdx = rest.indexOf('/');
+            String token = slashIdx >= 0 ? rest.substring(0, slashIdx) : rest;
+            String subRaw = slashIdx >= 0 ? URLDecoder.decode(rest.substring(slashIdx + 1), "UTF-8") : "";
+
+            DocEntry entry = tokenToEntry.get(token);
+            if (entry == null) {
                 writeSimpleStatus(out, "404 Not Found");
                 return;
             }
 
-            long totalLen = resolveLength(uri);
+            Uri targetUri = resolveTargetUri(entry, subRaw);
+            if (targetUri == null) {
+                writeSimpleStatus(out, "404 Not Found");
+                return;
+            }
+
+            String effectiveName = subRaw.isEmpty() ? entry.fileName : subRaw;
+            String mimeType = guessMimeType(effectiveName);
+            boolean isHtml = mimeType.startsWith("text/html");
             boolean isHead = "HEAD".equals(method);
 
+            // For HTML files (typically <= a few MB), sanitize stale <base href="file:///..."> tags on the fly
+            long rawLen = resolveLength(targetUri);
+            if (isHtml && rawLen > 0 && rawLen <= 12 * 1024 * 1024 && rangeHeader == null) {
+                byte[] htmlBytes = readAllBytes(targetUri);
+                String htmlText = new String(htmlBytes, StandardCharsets.UTF_8)
+                    .replaceAll("(?i)<base\\b[^>]*\\bhref\\s*=\\s*[\"']file:///[^\"']*[\"'][^>]*>", "");
+                byte[] cleanBytes = htmlText.getBytes(StandardCharsets.UTF_8);
+                writeHeaders(out, "200 OK", mimeType, cleanBytes.length, -1, -1, cleanBytes.length, false);
+                if (!isHead) {
+                    out.write(cleanBytes);
+                    out.flush();
+                }
+                return;
+            }
+
+            long totalLen = rawLen;
             if (rangeHeader != null && totalLen > 0 && rangeHeader.toLowerCase(Locale.US).startsWith("bytes=")) {
                 long[] range = parseRange(rangeHeader, totalLen);
                 if (range == null) {
@@ -185,19 +315,31 @@ public class LocalDocServer {
                 long start = range[0];
                 long end = range[1];
                 long length = end - start + 1;
-                writeHeaders(out, "206 Partial Content", "application/octet-stream", length, start, end, totalLen, true);
+                writeHeaders(out, "206 Partial Content", mimeType, length, start, end, totalLen, true);
                 if (!isHead) {
-                    streamSlice(uri, start, length, out);
+                    streamSlice(targetUri, start, length, out);
                 }
                 return;
             }
 
-            writeHeaders(out, "200 OK", "application/octet-stream", totalLen, -1, -1, totalLen, totalLen > 0);
+            writeHeaders(out, "200 OK", mimeType, totalLen, -1, -1, totalLen, totalLen > 0);
             if (!isHead) {
-                streamWhole(uri, out);
+                streamWhole(targetUri, out);
             }
         } catch (Exception ignored) {
-            // Client aborted range request (normal during PDF page navigation)
+        }
+    }
+
+    private byte[] readAllBytes(Uri uri) throws IOException {
+        InputStream raw = ("file".equals(uri.getScheme()) && uri.getPath() != null)
+            ? new FileInputStream(new File(uri.getPath()))
+            : appContext.getContentResolver().openInputStream(uri);
+        if (raw == null) return new byte[0];
+        try (InputStream in = raw; ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[CHUNK_SIZE];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
         }
     }
 
@@ -247,9 +389,7 @@ public class LocalDocServer {
                     fis.getChannel().position(start);
                     copyExact(fis, out, length);
                     return;
-                } catch (IOException seekNotSupported) {
-                    // Fallback to InputStream.skip below for non-seekable providers
-                }
+                } catch (IOException ignored) {}
             }
         } catch (Exception ignored) {
         } finally {

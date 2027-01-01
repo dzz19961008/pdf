@@ -13,6 +13,7 @@ import {
   stripDocExt,
   parseDocxBytes,
   parseEpubBytes,
+  parseHtmlBytes,
   parseMarkdownBytes,
   parseTxtBytes,
 } from './doc-parser.js';
@@ -67,7 +68,9 @@ const CURATED_EDGE_VOICES = [
 // ================= State =================
 const state = {
   mode: 'empty', // 'empty' | 'doc' | 'demo'
-  docType: '', // 'pdf' | 'docx' | 'md' | 'txt'
+  docType: '', // 'pdf' | 'html' | 'epub' | 'docx' | 'md' | 'txt'
+  livePreviewUrl: '',
+  liveBlobUrl: '',
   pdfDoc: null,
   richPages: [],
   docId: '',
@@ -242,6 +245,7 @@ const els = {
   zoomLabel: document.getElementById('zoomLabel'),
   pdfCanvasWrap: document.getElementById('pdfCanvasWrap'),
   pdfCanvas: document.getElementById('pdfCanvas'),
+  htmlLiveFrame: document.getElementById('htmlLiveFrame'),
   docHtmlView: document.getElementById('docHtmlView'),
   demoPreviewNotice: document.getElementById('demoPreviewNotice'),
 
@@ -1234,15 +1238,50 @@ async function togglePlayPause() {
   updatePlaybackUI();
 }
 
+function resetHtmlLiveFrame() {
+  if (!els.htmlLiveFrame) return;
+  els.htmlLiveFrame.onload = null;
+  if (els.htmlLiveFrame.dataset.docId) {
+    els.htmlLiveFrame.src = 'about:blank';
+    els.htmlLiveFrame.dataset.docId = '';
+  }
+  if (state.liveBlobUrl) {
+    try { URL.revokeObjectURL(state.liveBlobUrl); } catch {}
+    state.liveBlobUrl = '';
+  }
+  els.htmlLiveFrame.classList.add('hidden');
+  els.pdfCanvasWrap.classList.remove('html-frame-mode');
+}
+
 // ================= Document Rendering & Page Control =================
 let renderTask = null;
 async function renderDocumentPage(pageNum) {
   if (state.mode === 'demo') {
+    resetHtmlLiveFrame();
     els.pdfCanvas.classList.add('hidden');
     els.docHtmlView.classList.add('hidden');
     els.demoPreviewNotice.classList.remove('hidden');
     return;
   }
+
+  if (state.docType === 'html' && state.livePreviewUrl) {
+    els.pdfCanvas.classList.add('hidden');
+    els.docHtmlView.classList.add('hidden');
+    els.demoPreviewNotice.classList.add('hidden');
+    els.pdfCanvasWrap.classList.add('html-frame-mode');
+    els.htmlLiveFrame.classList.remove('hidden');
+
+    if (els.htmlLiveFrame.dataset.docId !== state.docId) {
+      els.htmlLiveFrame.dataset.docId = state.docId;
+      els.htmlLiveFrame.src = state.livePreviewUrl;
+    }
+    const scale = state.fitWidth ? 1.0 : state.zoom;
+    els.htmlLiveFrame.style.zoom = String(scale);
+    els.zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+    return;
+  }
+
+  resetHtmlLiveFrame();
 
   if (state.docType !== 'pdf') {
     els.pdfCanvas.classList.add('hidden');
@@ -1746,8 +1785,10 @@ async function goBackHome() {
     try { await state.pdfDoc.destroy(); } catch {}
     state.pdfDoc = null;
   }
+  resetHtmlLiveFrame();
   state.mode = 'empty';
   state.docId = '';
+  state.livePreviewUrl = '';
   state.richPages = [];
   state.pageTextCache.clear();
   els.workspace.classList.add('hidden');
@@ -1807,17 +1848,35 @@ async function openDocumentSource({ arrayBuffer = null, streamUrl = '' }, meta, 
           ? await parseDocxBytes(buf)
           : docType === 'epub'
             ? await parseEpubBytes(buf)
-            : docType === 'md'
-              ? parseMarkdownBytes(buf)
-              : parseTxtBytes(buf);
+            : docType === 'html'
+              ? parseHtmlBytes(buf)
+              : docType === 'md'
+                ? parseMarkdownBytes(buf)
+                : parseTxtBytes(buf);
       state.richPages = parsed.pages || [];
       state.totalPages = Math.max(1, state.richPages.length);
       state.outlineItems = parsed.outline || [];
       renderOutlineList();
+      if (docType === 'html') {
+        resetHtmlLiveFrame();
+        if (streamUrl) {
+          state.livePreviewUrl = streamUrl;
+        } else if (buf) {
+          state.liveBlobUrl = URL.createObjectURL(new Blob([buf], { type: 'text/html;charset=utf-8' }));
+          state.livePreviewUrl = state.liveBlobUrl;
+        }
+      } else {
+        resetHtmlLiveFrame();
+        state.livePreviewUrl = '';
+      }
     }
 
     state.mode = 'doc';
     state.docType = docType;
+    if (docType === 'pdf') {
+      resetHtmlLiveFrame();
+      state.livePreviewUrl = '';
+    }
     state.docId = meta.docId;
     state.fileName = meta.fileName;
     state.uri = meta.uri || '';
@@ -1834,7 +1893,8 @@ async function openDocumentSource({ arrayBuffer = null, streamUrl = '' }, meta, 
     els.workspace.classList.remove('hidden');
     setReadingChromeVisible(true);
     els.fileBadge.textContent = stripDocExt(meta.fileName);
-    applyViewMode(window.innerWidth >= 860 ? 'split' : 'reflow');
+    // For interactive HTML dashboards & flowcharts, default to live original view on phones too!
+    applyViewMode(window.innerWidth >= 860 ? 'split' : docType === 'html' ? 'original' : 'reflow');
 
     await openPage(resumePage, { resetSentence: true, initialSentenceIndex: resumeSent, autoPlay });
     scanDocStatsInBackground();
@@ -1854,7 +1914,12 @@ async function openDocumentFromBuffer(arrayBuffer, meta, opts = {}) {
 }
 
 async function openNativeUriDocument(meta, { autoPlay = false } = {}) {
-  const prep = await BackgroundReader.prepareDocumentUrl({ uri: meta.uri });
+  const prep = await BackgroundReader.prepareDocumentUrl({
+    uri: meta.uri,
+    fileName: meta.fileName || 'document',
+    treeUri: meta.treeUri || '',
+    relDir: meta.relDir || '',
+  });
   if (!prep?.url) throw new Error('无法准备流式文件地址');
   const mergedMeta = {
     ...meta,
@@ -1889,7 +1954,7 @@ async function pickSingleDocument() {
     if (res.cancelled) return;
     const docType = getDocTypeByName(res.fileName);
     if (!docType) {
-      showToast('暂不支持此格式，请选择 PDF、EPUB、Word(.docx)、Markdown(.md) 或 TXT', 3500);
+      showToast('暂不支持此格式，请选择 PDF、HTML、EPUB、Word(.docx)、Markdown(.md) 或 TXT', 3500);
       return;
     }
     const docId = computeDocId(res.fileName, res.fileSize || 0);
@@ -1976,6 +2041,8 @@ function confirmFolderImport() {
       docId: computeDocId(f.fileName, f.fileSize || 0),
       fileName: f.fileName,
       uri: f.uri,
+      treeUri: f.treeUri || scan.treeUri || '',
+      relDir: f.relDir || '',
       docType: getDocTypeByName(f.fileName),
       fileSize: f.fileSize || 0,
       fileMtimeMs: f.mtimeMs || 0,

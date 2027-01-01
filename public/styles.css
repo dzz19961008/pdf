@@ -1283,6 +1283,32 @@ html, body {
   align-items: flex-start;
 }
 
+.pdf-canvas-wrap.html-frame-mode {
+  padding: 0;
+  overflow: hidden;
+  align-items: stretch;
+}
+
+.html-live-frame {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #ffffff;
+  display: block;
+  flex: 1;
+}
+
+.workspace.full-preview-mode .text-pane,
+.workspace.full-preview-mode .pane-resizer {
+  display: none !important;
+}
+
+.workspace.full-preview-mode .pdf-pane {
+  width: 100% !important;
+  flex: 1;
+  border-right: none;
+}
+
 #pdfCanvas {
   background: #fff;
   box-shadow: var(--shadow-md);

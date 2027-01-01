@@ -6,11 +6,12 @@ import mammoth from 'mammoth/mammoth.browser.js';
 import { marked } from 'marked';
 import JSZip from 'jszip';
 
-export const SUPPORTED_EXTS = new Set(['.pdf', '.epub', '.docx', '.md', '.markdown', '.txt']);
+export const SUPPORTED_EXTS = new Set(['.pdf', '.html', '.htm', '.epub', '.docx', '.md', '.markdown', '.txt']);
 
 export function getDocTypeByName(fileName) {
   const lower = String(fileName || '').toLowerCase();
   if (lower.endsWith('.pdf')) return 'pdf';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
   if (lower.endsWith('.epub')) return 'epub';
   if (lower.endsWith('.docx')) return 'docx';
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'md';
@@ -19,7 +20,7 @@ export function getDocTypeByName(fileName) {
 }
 
 export function stripDocExt(name) {
-  return String(name || '').replace(/\.(?:pdf|epub|docx|md|markdown|txt)$/i, '');
+  return String(name || '').replace(/\.(?:pdf|html|htm|epub|docx|md|markdown|txt)$/i, '');
 }
 
 function escapeHtml(str) {
@@ -341,4 +342,89 @@ export async function parseEpubBytes(arrayBuffer) {
   }
 
   return { docType: 'epub', ...paginateBlocks(blocks) };
+}
+
+export function parseHtmlBytes(arrayBuffer) {
+  const rawHtml = decodeTextBytes(new Uint8Array(arrayBuffer));
+  const blocks = [];
+  const titleMatch = rawHtml.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const docTitle = titleMatch
+    ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+    : '';
+
+  const bodyMatch = rawHtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  let body = bodyMatch ? bodyMatch[1] : rawHtml;
+
+  body = body
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(head|script|style|svg|canvas|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+
+  body = body.replace(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, (_m, rowInner) => {
+    const cells = [];
+    const cellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
+    let cm;
+    while ((cm = cellRe.exec(rowInner)) !== null) {
+      const txt = decodeHtmlEntities(cm[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+      if (txt) cells.push(txt);
+    }
+    return cells.length > 0 ? `\n@@BLK_P@@${cells.join(' · ')}\n@@END@@\n` : ' ';
+  });
+
+  body = body.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, lvl, inner) => {
+    const txt = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    return txt ? `\n@@BLK_H${lvl}@@${txt}\n@@END@@\n` : ' ';
+  });
+  body = body.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner) => {
+    const txt = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    return txt ? `\n@@BLK_PRE@@${txt}\n@@END@@\n` : ' ';
+  });
+
+  body = body
+    .replace(/<br\s*\/?>/gi, '\n@@END@@\n')
+    .replace(/<\/?(?:p|li|div|section|article|header|footer|aside|nav|blockquote|dl|dt|dd|figcaption|summary|details|ul|ol|table|thead|tbody|main)\b[^>]*>/gi, '\n@@END@@\n');
+
+  const rawChunks = body.split(/\n@@END@@\n/);
+  let hasH1 = false;
+  for (const rawChunk of rawChunks) {
+    const trimmed = rawChunk.trim();
+    if (!trimmed) continue;
+
+    const hMatch = trimmed.match(/^@@BLK_H([1-6])@@([\s\S]+)$/);
+    if (hMatch) {
+      const level = Number(hMatch[1]) || 1;
+      if (level === 1) hasH1 = true;
+      const plain = hMatch[2].trim();
+      if (plain) {
+        blocks.push({
+          html: `<h${level}>${escapeHtml(plain)}</h${level}>`,
+          plainText: plain,
+          headingTitle: plain,
+          headingLevel: level,
+        });
+      }
+      continue;
+    }
+
+    const preMatch = trimmed.match(/^@@BLK_PRE@@([\s\S]+)$/);
+    if (preMatch) {
+      const plain = preMatch[1].trim();
+      if (plain) blocks.push({ html: `<pre>${escapeHtml(plain)}</pre>`, plainText: plain, isCode: true });
+      continue;
+    }
+
+    const pCleaned = trimmed.replace(/^@@BLK_P@@/, '');
+    const plain = decodeHtmlEntities(pCleaned.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (plain) blocks.push({ html: `<p>${escapeHtml(plain)}</p>`, plainText: plain });
+  }
+
+  if (docTitle && !hasH1) {
+    blocks.unshift({
+      html: `<h1>${escapeHtml(docTitle)}</h1>`,
+      plainText: docTitle,
+      headingTitle: docTitle,
+      headingLevel: 1,
+    });
+  }
+
+  return { docType: 'html', ...paginateBlocks(blocks) };
 }

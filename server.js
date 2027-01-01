@@ -28,13 +28,14 @@ import JSZip from 'jszip';
 import { EdgeTTS, EdgeTTSError, Constants } from '@andresaya/edge-tts';
 import { generateQrSvg } from './lib/qr-svg.mjs';
 
-const SUPPORTED_DOC_EXTS = new Set(['.pdf', '.docx', '.epub', '.md', '.markdown', '.txt']);
+const SUPPORTED_DOC_EXTS = new Set(['.pdf', '.docx', '.epub', '.html', '.htm', '.md', '.markdown', '.txt']);
 
 function getDocTypeByPath(filePath) {
   const ext = path.extname(String(filePath || '')).toLowerCase();
   if (ext === '.pdf') return 'pdf';
   if (ext === '.docx') return 'docx';
   if (ext === '.epub') return 'epub';
+  if (ext === '.html' || ext === '.htm') return 'html';
   if (ext === '.md' || ext === '.markdown') return 'md';
   if (ext === '.txt') return 'txt';
   return '';
@@ -250,6 +251,117 @@ function parseTxtFile(filePath) {
   }
 
   return { docType: 'txt', ...paginateBlocks(blocks, 2400) };
+}
+
+/**
+ * 结构化 HTML 语音正文提取器（兼容看板卡片 div 布局、表格、列表、折叠块与常规文章，杜绝父子节点重复朗读）
+ */
+function parseHtmlContentToBlocks(rawHtml) {
+  const blocks = [];
+  const titleMatch = rawHtml.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const docTitle = titleMatch
+    ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+    : '';
+
+  const bodyMatch = rawHtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  let body = bodyMatch ? bodyMatch[1] : rawHtml;
+
+  // Strip comments, head, scripts, styles, SVGs, canvases
+  body = body
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(head|script|style|svg|canvas|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+
+  // Convert table rows <tr> into readable joined cells ("列1 · 列2 · 列3") before generic tag splitting
+  body = body.replace(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, (_m, rowInner) => {
+    const cells = [];
+    const cellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
+    let cm;
+    while ((cm = cellRe.exec(rowInner)) !== null) {
+      const txt = decodeHtmlEntities(cm[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+      if (txt) cells.push(txt);
+    }
+    return cells.length > 0 ? `\n@@BLK_P@@${cells.join(' · ')}\n@@END@@\n` : ' ';
+  });
+
+  // Annotate headings & code blocks explicitly so outline & code-skip work seamlessly
+  body = body.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, lvl, inner) => {
+    const txt = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    return txt ? `\n@@BLK_H${lvl}@@${txt}\n@@END@@\n` : ' ';
+  });
+  body = body.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner) => {
+    const txt = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    return txt ? `\n@@BLK_PRE@@${txt}\n@@END@@\n` : ' ';
+  });
+
+  // Split remaining block-level containers (div cards, p, li, section, summary, blockquote, br) into leaf chunks
+  body = body
+    .replace(/<br\s*\/?>/gi, '\n@@END@@\n')
+    .replace(/<\/?(?:p|li|div|section|article|header|footer|aside|nav|blockquote|dl|dt|dd|figcaption|summary|details|ul|ol|table|thead|tbody|main)\b[^>]*>/gi, '\n@@END@@\n');
+
+  const rawChunks = body.split(/\n@@END@@\n/);
+  let hasH1 = false;
+
+  for (const rawChunk of rawChunks) {
+    const trimmed = rawChunk.trim();
+    if (!trimmed) continue;
+
+    const hMatch = trimmed.match(/^@@BLK_H([1-6])@@([\s\S]+)$/);
+    if (hMatch) {
+      const level = Number(hMatch[1]) || 1;
+      if (level === 1) hasH1 = true;
+      const plain = hMatch[2].trim();
+      if (plain) {
+        blocks.push({
+          html: `<h${level}>${escapeHtml(plain)}</h${level}>`,
+          plainText: plain,
+          headingTitle: plain,
+          headingLevel: level,
+        });
+      }
+      continue;
+    }
+
+    const preMatch = trimmed.match(/^@@BLK_PRE@@([\s\S]+)$/);
+    if (preMatch) {
+      const plain = preMatch[1].trim();
+      if (plain) {
+        blocks.push({ html: `<pre>${escapeHtml(plain)}</pre>`, plainText: plain, isCode: true });
+      }
+      continue;
+    }
+
+    const pCleaned = trimmed.replace(/^@@BLK_P@@/, '');
+    const plain = decodeHtmlEntities(pCleaned.replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!plain) continue;
+    blocks.push({
+      html: `<p>${escapeHtml(plain)}</p>`,
+      plainText: plain,
+    });
+  }
+
+  if (docTitle && !hasH1) {
+    blocks.unshift({
+      html: `<h1>${escapeHtml(docTitle)}</h1>`,
+      plainText: docTitle,
+      headingTitle: docTitle,
+      headingLevel: 1,
+    });
+  }
+
+  return blocks;
+}
+
+function parseHtmlFile(filePath) {
+  const rawBuf = fs.readFileSync(filePath);
+  const rawHtml = decodeTextBuffer(rawBuf);
+  const blocks = parseHtmlContentToBlocks(rawHtml);
+  return {
+    docType: 'html',
+    isLiveHtml: true,
+    ...paginateBlocks(blocks, 2400),
+  };
 }
 
 async function parseDocxFile(filePath) {
@@ -538,13 +650,22 @@ function normalizeWinPath(p) {
 
 // In-memory whitelist of paths explicitly picked via Windows OpenFileDialog or saved in history
 const authorizedPdfPaths = new Set();
+const authorizedHtmlDocs = new Map(); // docId -> absolute html filePath
+
+function registerAuthorizedDoc(docId, filePath) {
+  if (!filePath) return;
+  authorizedPdfPaths.add(normalizeWinPath(filePath));
+  if (docId && getDocTypeByPath(filePath) === 'html') {
+    authorizedHtmlDocs.set(docId, path.resolve(filePath));
+  }
+}
 
 function loadHistoryList() {
   const list = readJsonSafe(historyJsonPath, []);
   if (!Array.isArray(list)) return [];
   for (const item of list) {
     if (item?.filePath) {
-      authorizedPdfPaths.add(normalizeWinPath(item.filePath));
+      registerAuthorizedDoc(item.docId, item.filePath);
     }
   }
   return list;
@@ -726,7 +847,28 @@ if ($res) { [Console]::Out.Write($res) }
   });
 }
 
-const IGNORED_SCAN_DIRS = new Set(['node_modules', '.git', '$recycle.bin', 'system volume information']);
+const IGNORED_SCAN_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '__macosx',
+  '$recycle.bin',
+  'system volume information',
+]);
+
+function isAuxiliaryScanDir(dirName) {
+  const lower = dirName.toLowerCase();
+  if (IGNORED_SCAN_DIRS.has(lower)) return true;
+  // Skip browser "Save Webpage, Complete" companion asset folders (e.g. Page_files / Page.files)
+  if (lower.endsWith('_files') || lower.endsWith('.files')) return true;
+  return false;
+}
+
+function isBackupOrResourceForkFile(fileName) {
+  const lower = fileName.toLowerCase();
+  if (lower.startsWith('._')) return true;
+  if (/\.backup(?:[-_.]|$)/i.test(lower)) return true;
+  return false;
+}
 
 function scanFolderForPdfs(rootDir, maxFiles = 2000) {
   const rootName = path.basename(rootDir) || rootDir;
@@ -746,17 +888,17 @@ function scanFolderForPdfs(rootDir, maxFiles = 2000) {
       if (files.length >= maxFiles) break;
       const fullPath = path.join(currentDir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name.startsWith('.') || IGNORED_SCAN_DIRS.has(entry.name.toLowerCase())) {
+        if (entry.name.startsWith('.') || isAuxiliaryScanDir(entry.name)) {
           continue;
         }
         walk(fullPath, depth + 1);
-      } else if (entry.isFile() && isSupportedDocFile(entry.name)) {
+      } else if (entry.isFile() && !isBackupOrResourceForkFile(entry.name) && isSupportedDocFile(entry.name)) {
         try {
           const stat = fs.statSync(fullPath);
           const relDir = path.relative(rootDir, currentDir);
           const groupName = relDir ? path.basename(currentDir) : rootName;
           const docId = computeDocId(entry.name, stat.size);
-          authorizedPdfPaths.add(normalizeWinPath(fullPath));
+          registerAuthorizedDoc(docId, fullPath);
 
           files.push({
             docId,
@@ -787,7 +929,7 @@ function openNativePdfDialog(title = '选择要朗读的文档') {
   if (isMac) {
     return new Promise((resolve, reject) => {
       const safeTitle = String(title).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      const script = `POSIX path of (choose file with prompt "${safeTitle}（支持 PDF / EPUB / Word / Markdown / TXT）")`;
+      const script = `POSIX path of (choose file with prompt "${safeTitle}（支持 PDF / HTML / EPUB / Word / Markdown / TXT）")`;
       execFile('osascript', ['-e', script], { timeout: 10 * 60 * 1000 }, (err, stdout, stderr) => {
         if (err) {
           const msg = `${err.message || ''} ${stderr || ''}`;
@@ -802,7 +944,7 @@ function openNativePdfDialog(title = '选择要朗读的文档') {
   return new Promise((resolve, reject) => {
     const safeTitle = String(title).replace(/'/g, "''");
     const filter =
-      '支持的文档 (*.pdf;*.epub;*.docx;*.md;*.txt)|*.pdf;*.epub;*.docx;*.md;*.markdown;*.txt|PDF 文档 (*.pdf)|*.pdf|EPUB 电子书 (*.epub)|*.epub|Word 文档 (*.docx)|*.docx|Markdown / 文本 (*.md;*.txt)|*.md;*.markdown;*.txt|所有文件 (*.*)|*.*';
+      '支持的文档 (*.pdf;*.html;*.htm;*.epub;*.docx;*.md;*.txt)|*.pdf;*.html;*.htm;*.epub;*.docx;*.md;*.markdown;*.txt|HTML 交互网页/看板 (*.html;*.htm)|*.html;*.htm|PDF 文档 (*.pdf)|*.pdf|EPUB 电子书 (*.epub)|*.epub|Word 文档 (*.docx)|*.docx|Markdown / 文本 (*.md;*.txt)|*.md;*.markdown;*.txt|所有文件 (*.*)|*.*';
     const psScript = `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
@@ -883,6 +1025,174 @@ if (embeddedAssets) {
   app.use('/pdfjs/standard_fonts', express.static(path.join(appDir, 'node_modules/pdfjs-dist/standard_fonts')));
 }
 
+// ================= Live Interactive HTML Sandbox & Relative Asset Server =================
+const WEB_ASSET_MIMES = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.cjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.bmp': 'image/bmp',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.eot': 'application/vnd.ms-fontobject',
+  '.wasm': 'application/wasm',
+  '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.pdf': 'application/pdf',
+};
+
+function getWebAssetMime(filePath) {
+  return WEB_ASSET_MIMES[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+}
+
+function resolveAuthorizedHtmlFilePath(docId) {
+  if (!docId) return '';
+  if (authorizedHtmlDocs.has(docId)) {
+    const p = authorizedHtmlDocs.get(docId);
+    if (p && fs.existsSync(p)) return p;
+  }
+  const list = loadHistoryList();
+  const entry = list.find((it) => it.docId === docId);
+  if (entry?.filePath && getDocTypeByPath(entry.filePath) === 'html' && fs.existsSync(entry.filePath)) {
+    authorizedHtmlDocs.set(docId, path.resolve(entry.filePath));
+    return path.resolve(entry.filePath);
+  }
+  return '';
+}
+
+function isBroadSystemDirectory(dirPath) {
+  const norm = normalizeWinPath(dirPath).replace(/[\\/]+$/, '');
+  if (!norm) return true;
+  // Drive root like "c:" or "/"
+  if (/^[a-z]:$/i.test(norm) || norm === '') return true;
+  const home = normalizeWinPath(os.homedir()).replace(/[\\/]+$/, '');
+  if (norm === home || norm === normalizeWinPath(path.dirname(os.homedir())).replace(/[\\/]+$/, '')) return true;
+  const baseName = path.basename(norm).toLowerCase();
+  if (norm === normalizeWinPath(path.join(os.homedir(), 'desktop')).replace(/[\\/]+$/, '') || baseName === 'desktop' || baseName === '桌面' || baseName === 'downloads' || baseName === 'documents') {
+    if (normalizeWinPath(path.dirname(norm)).replace(/[\\/]+$/, '') === home || /^[a-z]:$/i.test(normalizeWinPath(path.dirname(norm)).replace(/[\\/]+$/, ''))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getAllowedHtmlRootDirs(htmlFilePath) {
+  const htmlDir = path.dirname(path.resolve(htmlFilePath));
+  const parentDir = path.dirname(htmlDir);
+  // Never expose cache dir's parent
+  if (normalizeWinPath(htmlDir) === normalizeWinPath(cachePdfDir)) {
+    return { htmlDir, allowedBoundary: htmlDir };
+  }
+  // Allow 1-level-up sibling assets (../assets, ../html) only when parentDir is a project folder, never Desktop/Home/Drive root
+  const allowParent = parentDir && parentDir !== htmlDir && !isBroadSystemDirectory(parentDir);
+  return { htmlDir, allowedBoundary: allowParent ? parentDir : htmlDir };
+}
+
+function isPathInsideDir(targetPath, dirPath) {
+  const normTarget = normalizeWinPath(targetPath);
+  const normDir = normalizeWinPath(dirPath).replace(/[\\/]+$/, '');
+  return normTarget === normDir || normTarget.startsWith(normDir + path.sep);
+}
+
+function sanitizeHtmlForLivePreview(rawHtml) {
+  // Strip stale exported <base href="file:///..."> tags that would block relative assets over http://127.0.0.1
+  return rawHtml.replace(/<base\b[^>]*\bhref\s*=\s*["']file:\/\/\/[^"']*["'][^>]*>/gi, '');
+}
+
+function serveHtmlSandboxAsset(res, targetFile) {
+  if (!fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+    return res.status(404).end();
+  }
+  const ext = path.extname(targetFile).toLowerCase();
+  const mime = getWebAssetMime(targetFile);
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Cache-Control', 'no-cache');
+
+  if (ext === '.html' || ext === '.htm') {
+    const rawHtml = decodeTextBuffer(fs.readFileSync(targetFile));
+    return res.send(sanitizeHtmlForLivePreview(rawHtml));
+  }
+  const stream = fs.createReadStream(targetFile);
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(500).end();
+  });
+  return stream.pipe(res);
+}
+
+// Mount URL: /api/html-view/:docId/__dir__/<entryFileName>
+// - "./foo.html" resolves to /api/html-view/:docId/__dir__/foo.html -> <htmlDir>/foo.html
+// - "../assets/a.png" resolves to /api/html-view/:docId/assets/a.png -> <parentDir>/assets/a.png (when parentDir is a safe project folder)
+app.get('/api/html-view/:docId/*', (req, res) => {
+  const entryHtmlPath = resolveAuthorizedHtmlFilePath(req.params.docId);
+  if (!entryHtmlPath) {
+    return res.status(403).send('未授权的 HTML 预览路径');
+  }
+  const { htmlDir, allowedBoundary } = getAllowedHtmlRootDirs(entryHtmlPath);
+  const subRaw = decodeURIComponent(req.params[0] || '');
+
+  let candidate;
+  if (subRaw === '__dir__' || subRaw === '__dir__/') {
+    candidate = entryHtmlPath;
+  } else if (subRaw.startsWith('__dir__/')) {
+    candidate = path.resolve(htmlDir, subRaw.slice('__dir__/'.length));
+  } else {
+    candidate = path.resolve(allowedBoundary, subRaw);
+  }
+
+  if (!isPathInsideDir(candidate, allowedBoundary)) {
+    return res.status(403).send('越界资源访问已拦截');
+  }
+  return serveHtmlSandboxAsset(res, candidate);
+});
+
+// Referer-based fallback for Vite / React / Vue / Axure root-relative assets (e.g. src="/assets/index-xxx.js")
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  if (req.path.startsWith('/api/') || req.path.startsWith('/pdfjs/') || req.path === '/' || req.path === '/index.html' || req.path === '/app.js' || req.path === '/styles.css') {
+    return next();
+  }
+  const referer = String(req.headers.referer || '');
+  const m = referer.match(/\/api\/html-view\/([^/?#]+)\//);
+  if (!m) return next();
+  const docId = decodeURIComponent(m[1]);
+  const entryHtmlPath = resolveAuthorizedHtmlFilePath(docId);
+  if (!entryHtmlPath) return next();
+
+  const { htmlDir, allowedBoundary } = getAllowedHtmlRootDirs(entryHtmlPath);
+  const relReq = decodeURIComponent(req.path).replace(/^\/+/, '');
+  const candidateInHtmlDir = path.resolve(htmlDir, relReq);
+  if (isPathInsideDir(candidateInHtmlDir, allowedBoundary) && fs.existsSync(candidateInHtmlDir) && fs.statSync(candidateInHtmlDir).isFile()) {
+    return serveHtmlSandboxAsset(res, candidateInHtmlDir);
+  }
+  const candidateInParent = path.resolve(allowedBoundary, relReq);
+  if (isPathInsideDir(candidateInParent, allowedBoundary) && fs.existsSync(candidateInParent) && fs.statSync(candidateInParent).isFile()) {
+    return serveHtmlSandboxAsset(res, candidateInParent);
+  }
+  return next();
+});
+
 // ================= Desktop Window Lifecycle (SSE) =================
 let activeClients = 0;
 let hasEverConnected = false;
@@ -958,7 +1268,7 @@ app.post('/api/dialog/open-pdf', async (req, res) => {
     const fileName = path.basename(selectedPath);
     const docId = computeDocId(fileName, stat.size);
 
-    authorizedPdfPaths.add(normalizeWinPath(selectedPath));
+    registerAuthorizedDoc(docId, selectedPath);
 
     res.json({
       cancelled: false,
@@ -1060,12 +1370,19 @@ app.get('/api/local-doc', async (req, res) => {
       parsed = await parseDocxFile(targetPath);
     } else if (docType === 'epub') {
       parsed = await parseEpubFile(targetPath);
+    } else if (docType === 'html') {
+      const resolvedId = String(req.query.docId || '') || computeDocId(path.basename(targetPath), fs.statSync(targetPath).size);
+      registerAuthorizedDoc(resolvedId, targetPath);
+      parsed = {
+        ...parseHtmlFile(targetPath),
+        livePreviewUrl: `/api/html-view/${encodeURIComponent(resolvedId)}/__dir__/${encodeURIComponent(path.basename(targetPath))}`,
+      };
     } else if (docType === 'md') {
       parsed = parseMarkdownFile(targetPath);
     } else if (docType === 'txt') {
       parsed = parseTxtFile(targetPath);
     } else {
-      return res.status(400).json({ error: 'UNSUPPORTED_FORMAT', message: '暂不支持此文件格式（支持 PDF / EPUB / DOCX / MD / TXT）' });
+      return res.status(400).json({ error: 'UNSUPPORTED_FORMAT', message: '暂不支持此文件格式（支持 PDF / HTML / EPUB / DOCX / MD / TXT）' });
     }
 
     res.setHeader('Cache-Control', 'no-store');
@@ -1093,14 +1410,14 @@ app.post(
       const fileName = path.basename(rawName) || 'document.pdf';
       const ext = path.extname(fileName).toLowerCase() || '.pdf';
       if (!SUPPORTED_DOC_EXTS.has(ext)) {
-        return res.status(400).json({ error: '暂不支持此格式，支持 PDF / DOCX / MD / TXT' });
+        return res.status(400).json({ error: '暂不支持此格式，支持 PDF / HTML / EPUB / DOCX / MD / TXT' });
       }
       const docId = computeDocId(fileName, buf.length);
 
       fs.mkdirSync(cachePdfDir, { recursive: true });
       const cachedPath = path.join(cachePdfDir, `${docId}${ext}`);
       fs.writeFileSync(cachedPath, buf);
-      authorizedPdfPaths.add(normalizeWinPath(cachedPath));
+      registerAuthorizedDoc(docId, cachedPath);
 
       res.json({
         docId,
@@ -1551,7 +1868,7 @@ app.post('/api/history/:docId/relocate', async (req, res) => {
     list[idx].fileSize = stat.size;
     list[idx].isCachedCopy = false;
     list[idx].lastOpenedAt = Date.now();
-    authorizedPdfPaths.add(normalizeWinPath(selectedPath));
+    registerAuthorizedDoc(docId, selectedPath);
     saveHistoryList(list);
 
     res.json({ cancelled: false, item: list[idx] });
@@ -2721,14 +3038,91 @@ h1{font-size:19px;margin:0 0 6px}p{font-size:13.5px;color:#4b5563;margin:0 0 14p
       res.json({ ok: true, exportedAt: Date.now(), collections, bookmarks, pronunciationDict, books });
     });
 
+function escapeHtmlAttr(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * 局域网传书至手机端时：将本地 HTML 引用的同目录图片、CSS、JS 及子流程图 <iframe src="./...">
+ * 自动递归打包为单文件自包含 HTML，使手机无需拷贝整个文件夹也能离线交互所有流程图与图片！
+ */
+function bundleHtmlForMobileTransfer(htmlFilePath, depth = 0) {
+  const rawHtml = sanitizeHtmlForLivePreview(decodeTextBuffer(fs.readFileSync(htmlFilePath)));
+  if (depth > 2) return rawHtml;
+  const { htmlDir, allowedBoundary } = getAllowedHtmlRootDirs(htmlFilePath);
+
+  const resolveRelFile = (relUrl) => {
+    if (!relUrl || /^(?:https?:|data:|blob:|mailto:|javascript:|#)/i.test(relUrl)) return null;
+    const cleanRel = decodeURIComponent(relUrl.split('#')[0].split('?')[0]);
+    if (!cleanRel) return null;
+    const target = path.resolve(htmlDir, cleanRel);
+    if (!isPathInsideDir(target, allowedBoundary)) return null;
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return null;
+    return target;
+  };
+
+  let out = rawHtml;
+
+  // 1. Inline local <link rel="stylesheet" href="./...">
+  out = out.replace(/<link\b([^>]*?)>/gi, (full, attrs) => {
+    if (!/\brel\s*=\s*["']stylesheet["']/i.test(attrs)) return full;
+    const hm = attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i);
+    const f = hm ? resolveRelFile(hm[1]) : null;
+    if (!f || fs.statSync(f).size > 3 * 1024 * 1024) return full;
+    const cssText = decodeTextBuffer(fs.readFileSync(f));
+    return `<style>\n${cssText}\n</style>`;
+  });
+
+  // 2. Inline local <script src="./..."></script>
+  out = out.replace(/<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, (full, pre, srcVal, post) => {
+    const f = resolveRelFile(srcVal);
+    if (!f || fs.statSync(f).size > 5 * 1024 * 1024) return full;
+    const jsText = decodeTextBuffer(fs.readFileSync(f)).replace(/<\/script>/gi, '<\\/script>');
+    const cleanAttrs = `${pre} ${post}`.replace(/\s+/g, ' ').trim();
+    return `<script${cleanAttrs ? ' ' + cleanAttrs : ''}>\n${jsText}\n</script>`;
+  });
+
+  // 3. Inline local <img src="./..."> as base64 data URI (up to 6MB per image)
+  out = out.replace(/(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi, (full, prefix, quote, srcVal) => {
+    const f = resolveRelFile(srcVal);
+    if (!f || fs.statSync(f).size > 6 * 1024 * 1024) return full;
+    const mime = getWebAssetMime(f).split(';')[0];
+    const b64 = fs.readFileSync(f).toString('base64');
+    return `${prefix}${quote}data:${mime};base64,${b64}${quote}`;
+  });
+
+  // 4. Inline local sibling interactive diagrams <iframe src="./global-lifecycle.html"> via srcdoc!
+  out = out.replace(/<iframe\b([^>]*?)\bsrc\s*=\s*(["'])([^"']+)\2([^>]*)>/gi, (full, pre, _q, srcVal, post) => {
+    const f = resolveRelFile(srcVal);
+    if (!f || !/\.html?$/i.test(f) || fs.statSync(f).size > 8 * 1024 * 1024) return full;
+    const childBundled = bundleHtmlForMobileTransfer(f, depth + 1);
+    return `<iframe${pre} srcdoc="${escapeHtmlAttr(childBundled)}"${post}>`;
+  });
+
+  return out;
+}
+
     lanApp.get('/lan/file/:docId', (req, res) => {
       const list = loadHistoryList();
       const entry = list.find((it) => it.docId === req.params.docId);
       if (!entry || !entry.filePath || !fs.existsSync(entry.filePath)) {
         return res.status(404).json({ error: '文档不存在或已被移动' });
       }
-      const stat = fs.statSync(entry.filePath);
       const encodedName = encodeURIComponent(entry.fileName || path.basename(entry.filePath));
+      if (getDocTypeByPath(entry.filePath) === 'html') {
+        try {
+          const bundledBuf = Buffer.from(bundleHtmlForMobileTransfer(entry.filePath), 'utf8');
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Content-Length', bundledBuf.length);
+          res.setHeader('Content-Disposition', `attachment; filename="page.html"; filename*=UTF-8''${encodedName}`);
+          return res.send(bundledBuf);
+        } catch {
+          // Fallback to raw file stream if bundling hits unexpected syntax
+        }
+      }
+      const stat = fs.statSync(entry.filePath);
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('Content-Length', stat.size);
       res.setHeader('Content-Disposition', `attachment; filename="book"; filename*=UTF-8''${encodedName}`);

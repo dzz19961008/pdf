@@ -268,7 +268,7 @@ public class BackgroundReaderPlugin extends Plugin {
                 Map<String, Integer> groupCounts = new LinkedHashMap<>();
 
                 if (root != null) {
-                    walkDocTree(root, rootName, 0, filesArr, groupCounts);
+                    walkDocTree(root, treeUri.toString(), "", rootName, 0, filesArr, groupCounts);
                 }
 
                 JSArray groupsArr = new JSArray();
@@ -291,7 +291,7 @@ public class BackgroundReaderPlugin extends Plugin {
         }).start();
     }
 
-    private void walkDocTree(DocumentFile dir, String groupName, int depth, JSArray outFiles, Map<String, Integer> groups) {
+    private void walkDocTree(DocumentFile dir, String rootTreeUri, String relDir, String groupName, int depth, JSArray outFiles, Map<String, Integer> groups) {
         if (depth > 6 || outFiles.length() >= 800) return;
         DocumentFile[] children = dir.listFiles();
         if (children == null) return;
@@ -299,11 +299,19 @@ public class BackgroundReaderPlugin extends Plugin {
             if (outFiles.length() >= 800) break;
             String name = child.getName();
             if (name == null || name.startsWith(".")) continue;
+            String lowerName = name.toLowerCase(Locale.US);
             if (child.isDirectory()) {
-                walkDocTree(child, name, depth + 1, outFiles, groups);
-            } else if (child.isFile() && isSupportedDocName(name)) {
+                if ("__macosx".equals(lowerName) || "node_modules".equals(lowerName) ||
+                    lowerName.endsWith("_files") || lowerName.endsWith(".files")) {
+                    continue;
+                }
+                String childRel = relDir.isEmpty() ? name : (relDir + "/" + name);
+                walkDocTree(child, rootTreeUri, childRel, name, depth + 1, outFiles, groups);
+            } else if (child.isFile() && !lowerName.startsWith("._") && !lowerName.contains(".backup") && isSupportedDocName(name)) {
                 JSObject f = new JSObject();
                 f.put("uri", child.getUri().toString());
+                f.put("treeUri", rootTreeUri);
+                f.put("relDir", relDir);
                 f.put("fileName", name);
                 f.put("fileSize", child.length());
                 f.put("mtimeMs", child.lastModified());
@@ -317,6 +325,9 @@ public class BackgroundReaderPlugin extends Plugin {
     @PluginMethod
     public void prepareDocumentUrl(PluginCall call) {
         String uriStr = call.getString("uri", "");
+        String fileName = call.getString("fileName", "document");
+        String treeUriStr = call.getString("treeUri", "");
+        String relDir = call.getString("relDir", "");
         if (uriStr == null || uriStr.isEmpty()) {
             call.reject("缺少 uri 参数");
             return;
@@ -324,7 +335,7 @@ public class BackgroundReaderPlugin extends Plugin {
         new Thread(() -> {
             try {
                 Uri uri = Uri.parse(uriStr);
-                // Verify URI is readable before issuing a streaming URL
+                Uri treeUri = (treeUriStr != null && !treeUriStr.isEmpty()) ? Uri.parse(treeUriStr) : null;
                 if ("file".equals(uri.getScheme())) {
                     File f = new File(uri.getPath() != null ? uri.getPath() : "");
                     if (!f.exists() || !f.canRead()) {
@@ -343,7 +354,7 @@ public class BackgroundReaderPlugin extends Plugin {
                 if (localDocServer == null) {
                     localDocServer = new LocalDocServer(getContext());
                 }
-                String url = localDocServer.registerUri(uri);
+                String url = localDocServer.registerDocument(uri, fileName, treeUri, relDir);
                 long size = localDocServer.resolveLength(uri);
 
                 JSObject ret = new JSObject();
@@ -821,7 +832,8 @@ public class BackgroundReaderPlugin extends Plugin {
     private static boolean isSupportedDocName(String name) {
         if (name == null) return false;
         String lower = name.toLowerCase(Locale.US);
-        return lower.endsWith(".pdf") || lower.endsWith(".epub") || lower.endsWith(".docx") ||
+        return lower.endsWith(".pdf") || lower.endsWith(".html") || lower.endsWith(".htm") ||
+            lower.endsWith(".epub") || lower.endsWith(".docx") ||
             lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".txt");
     }
 

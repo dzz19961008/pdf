@@ -89,6 +89,8 @@ export function upsertHistoryItem(payload) {
     docId: payload.docId,
     fileName: payload.fileName || existing.fileName || '未命名文档',
     uri: payload.uri ?? existing.uri ?? '',
+    treeUri: payload.treeUri ?? existing.treeUri ?? '',
+    relDir: payload.relDir ?? existing.relDir ?? '',
     docType: payload.docType || existing.docType || 'pdf',
     fileSize: Number(payload.fileSize ?? existing.fileSize ?? 0),
     fileMtimeMs: Number(payload.fileMtimeMs ?? existing.fileMtimeMs ?? 0),

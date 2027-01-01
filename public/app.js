@@ -22,7 +22,9 @@ const STORAGE_KEY = 'pdf_reader_tts_prefs_v2';
 
 const state = {
   mode: 'empty', // 'empty' | 'pdf' | 'demo'
-  docType: '', // 'pdf' | 'docx' | 'md' | 'txt'
+  docType: '', // 'pdf' | 'html' | 'epub' | 'docx' | 'md' | 'txt'
+  livePreviewUrl: '',
+  fullPreviewMode: false,
   pdfDoc: null,
   richPages: [], // [{ pageNum, html, paragraphs: [{ text, isCode }] }]
   docId: '',
@@ -222,8 +224,10 @@ const els = {
   zoomInBtn: document.getElementById('zoomInBtn'),
   zoomFitBtn: document.getElementById('zoomFitBtn'),
   zoomLabel: document.getElementById('zoomLabel'),
+  fullPreviewBtn: document.getElementById('fullPreviewBtn'),
   pdfCanvasWrap: document.getElementById('pdfCanvasWrap'),
   pdfCanvas: document.getElementById('pdfCanvas'),
+  htmlLiveFrame: document.getElementById('htmlLiveFrame'),
   docHtmlView: document.getElementById('docHtmlView'),
   demoPreviewNotice: document.getElementById('demoPreviewNotice'),
 
@@ -2768,15 +2772,115 @@ function updateSleepTimerUI() {
 // ================= PDF Rendering =================
 let renderTask = null;
 
+function resetHtmlLiveFrame() {
+  if (!els.htmlLiveFrame) return;
+  els.htmlLiveFrame.onload = null;
+  if (els.htmlLiveFrame.dataset.docId) {
+    els.htmlLiveFrame.src = 'about:blank';
+    els.htmlLiveFrame.dataset.docId = '';
+  }
+  els.htmlLiveFrame.classList.add('hidden');
+  els.pdfCanvasWrap.classList.remove('html-frame-mode');
+}
+
+function setFullPreviewMode(full) {
+  state.fullPreviewMode = Boolean(full);
+  els.workspace.classList.toggle('full-preview-mode', state.fullPreviewMode);
+  if (els.fullPreviewBtn) {
+    els.fullPreviewBtn.classList.toggle('active-toggle', state.fullPreviewMode);
+    els.fullPreviewBtn.textContent = state.fullPreviewMode ? '还原分栏' : '全宽交互';
+  }
+  if (state.fitWidth && state.mode === 'pdf' && state.docType === 'pdf') {
+    setTimeout(() => renderPdfPage(state.currentPage), 40);
+  }
+}
+
+/**
+ * 若打开的 HTML 是纯前端 JS 动态渲染页面（如 Vue/React/SPA 静态源里只有 <div id="app"></div>），
+ * 待同源 iframe 脚本执行完毕后，自动从真实渲染后的 DOM 补抓可见文字供右侧语音朗读。
+ */
+function syncDynamicHtmlDomTextIfSparse(expectedDocId) {
+  setTimeout(() => {
+    if (state.docId !== expectedDocId || state.docType !== 'html') return;
+    const staticCharCount = state.richPages.reduce(
+      (sum, p) => sum + (p.paragraphs || []).reduce((s, it) => s + (it.text || '').length, 0),
+      0
+    );
+    if (staticCharCount >= 80) return;
+
+    try {
+      const doc = els.htmlLiveFrame.contentDocument;
+      if (!doc || !doc.body) return;
+      const liveText = (doc.body.innerText || '').trim();
+      if (liveText.length <= staticCharCount + 30) return;
+
+      const lines = liveText
+        .split(/\r?\n/)
+        .map((l) => l.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      if (!lines.length) return;
+
+      const pages = [];
+      let curParas = [];
+      let curChars = 0;
+      for (const line of lines) {
+        if (curParas.length > 0 && curChars + line.length > 2400) {
+          pages.push({ pageNum: pages.length + 1, html: '', paragraphs: curParas });
+          curParas = [];
+          curChars = 0;
+        }
+        curParas.push({ text: line, isCode: false });
+        curChars += line.length;
+      }
+      if (curParas.length > 0) {
+        pages.push({ pageNum: pages.length + 1, html: '', paragraphs: curParas });
+      }
+      if (pages.length > 0) {
+        state.richPages = pages;
+        state.totalPages = pages.length;
+        state.pageTextCache.clear();
+        openPage(1, { resetSentence: true, autoPlay: false });
+        scanDocumentDurationInBackground();
+      }
+    } catch {
+      // ignore cross-origin or disposed frame
+    }
+  }, 450);
+}
+
 async function renderPdfPage(pageNum) {
   if (state.mode === 'demo') {
+    resetHtmlLiveFrame();
     els.pdfCanvas.classList.add('hidden');
     els.docHtmlView.classList.add('hidden');
     els.demoPreviewNotice.classList.remove('hidden');
     return;
   }
 
-  // Word / Markdown / TXT structured HTML preview
+  // Live Interactive HTML Mode (preserves full CSS, JS, interactive flowcharts, modals & sub-iframes!)
+  if (state.docType === 'html' && state.livePreviewUrl) {
+    els.pdfCanvas.classList.add('hidden');
+    els.docHtmlView.classList.add('hidden');
+    els.demoPreviewNotice.classList.add('hidden');
+    els.pdfCanvasWrap.classList.add('html-frame-mode');
+    els.htmlLiveFrame.classList.remove('hidden');
+
+    if (els.htmlLiveFrame.dataset.docId !== state.docId) {
+      const targetDocId = state.docId;
+      els.htmlLiveFrame.dataset.docId = targetDocId;
+      els.htmlLiveFrame.onload = () => syncDynamicHtmlDomTextIfSparse(targetDocId);
+      els.htmlLiveFrame.src = state.livePreviewUrl;
+    }
+
+    const scale = state.fitWidth ? 1.0 : state.zoom;
+    els.htmlLiveFrame.style.zoom = String(scale);
+    els.zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+    return;
+  }
+
+  resetHtmlLiveFrame();
+
+  // Word / EPUB / Markdown / TXT structured HTML preview
   if (state.docType && state.docType !== 'pdf') {
     els.pdfCanvas.classList.add('hidden');
     els.demoPreviewNotice.classList.add('hidden');
@@ -3529,7 +3633,7 @@ function advanceToNextSentence(token) {
 
     if (nextBook && nextBook.fileExists) {
       showToast(
-        `《${state.fileName.replace(/\.(?:pdf|epub|docx|md|markdown|txt)$/i, '')}》已读完，自动连播下一本...`,
+        `《${state.fileName.replace(/\.(?:pdf|html|htm|epub|docx|md|markdown|txt)$/i, '')}》已读完，自动连播下一本...`,
         3500
       );
       switchAdjacentBook(1, { autoPlay: true });
@@ -3715,8 +3819,11 @@ async function goBackHome() {
     state.pdfDoc = null;
   }
 
+  resetHtmlLiveFrame();
+  setFullPreviewMode(false);
   state.mode = 'empty';
   state.docType = '';
+  state.livePreviewUrl = '';
   state.richPages = [];
   state.docId = '';
   state.fileName = '';
@@ -3736,7 +3843,7 @@ async function goBackHome() {
 }
 
 function stripDocExt(name) {
-  return String(name || '').replace(/\.(?:pdf|epub|docx|md|markdown|txt)$/i, '');
+  return String(name || '').replace(/\.(?:pdf|html|htm|epub|docx|md|markdown|txt)$/i, '');
 }
 
 async function loadPdfFromArrayBuffer(
@@ -3776,8 +3883,10 @@ async function loadPdfFromArrayBuffer(
       } catch {}
     }
 
+    resetHtmlLiveFrame();
     state.mode = 'pdf';
     state.docType = 'pdf';
+    state.livePreviewUrl = '';
     state.pdfDoc = pdf;
     state.richPages = [];
     state.docId = docId;
@@ -3862,6 +3971,13 @@ async function loadRichDocument(
 
   state.mode = 'pdf';
   state.docType = parsedData.docType || 'txt';
+  state.livePreviewUrl = parsedData.livePreviewUrl || '';
+  if (state.docType !== 'html') {
+    resetHtmlLiveFrame();
+  } else if (!state.fullPreviewMode && !els.pdfPane.style.width) {
+    // Give interactive HTML dashboards & flowcharts a generous 62% default left pane width
+    els.pdfPane.style.width = '62%';
+  }
   state.richPages = parsedData.pages || [];
   state.docId = docId;
   state.fileName = fileName;
@@ -3979,7 +4095,7 @@ async function openNativePdfPicker() {
     const res = await fetch('/api/dialog/open-pdf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: '选择要朗读的文档 (PDF / EPUB / Word / MD / TXT)' }),
+      body: JSON.stringify({ title: '选择要朗读的文档 (PDF / HTML / EPUB / Word / MD / TXT)' }),
     });
     if (!res.ok) {
       els.fileInput.click();
@@ -4021,12 +4137,12 @@ async function openFromHistoryItem(item) {
   }
 }
 
-const SUPPORTED_DROP_RE = /\.(?:pdf|epub|docx|md|markdown|txt)$/i;
+const SUPPORTED_DROP_RE = /\.(?:pdf|html|htm|epub|docx|md|markdown|txt)$/i;
 
 async function loadDroppedPdfFile(file) {
   if (!file) return;
   if (!SUPPORTED_DROP_RE.test(file.name)) {
-    showToast('暂不支持此格式，请拖入 PDF、EPUB、Word (.docx)、Markdown (.md) 或 TXT 文件', 3500);
+    showToast('暂不支持此格式，请拖入 PDF、HTML、EPUB、Word (.docx)、Markdown (.md) 或 TXT 文件', 3500);
     return;
   }
 
@@ -4253,7 +4369,7 @@ function initPaneResizer() {
     const drawerW = state.drawerOpen ? els.sideDrawer.offsetWidth : 0;
     const availW = els.workspace.clientWidth - drawerW;
     const relX = e.clientX - drawerW;
-    const pct = Math.min(72, Math.max(25, (relX / availW) * 100));
+    const pct = Math.min(84, Math.max(20, (relX / availW) * 100));
     els.pdfPane.style.width = `${pct}%`;
   });
 
@@ -4678,7 +4794,11 @@ function bindEvents() {
   });
   els.zoomFitBtn.addEventListener('click', () => {
     state.fitWidth = true;
+    state.zoom = 1.0;
     renderPdfPage(state.currentPage);
+  });
+  els.fullPreviewBtn?.addEventListener('click', () => {
+    setFullPreviewMode(!state.fullPreviewMode);
   });
 
   // Playback buttons

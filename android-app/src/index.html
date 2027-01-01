@@ -75,7 +75,7 @@
           <div class="hero-card">
             <div class="hero-copy">
               <h1>打开手机或平板本地文档</h1>
-              <p>PDF · EPUB · Word (.docx) · Markdown · TXT · 支持息屏后台持续朗读</p>
+              <p>PDF · HTML 交互看板 · EPUB · Word (.docx) · Markdown · TXT · 息屏后台朗读</p>
             </div>
             <div class="hero-actions">
               <button id="openFileBtn" class="btn btn-primary" type="button">选择文档</button>
@@ -84,7 +84,7 @@
             </div>
           </div>
 
-          <input id="webFileInput" type="file" accept=".pdf,.epub,.docx,.md,.markdown,.txt" class="sr-only" />
+          <input id="webFileInput" type="file" accept=".pdf,.html,.htm,.epub,.docx,.md,.markdown,.txt,text/html" class="sr-only" />
 
           <!-- Bookshelf Collections -->
           <div class="history-section">
@@ -197,6 +197,7 @@
 
           <div id="pdfCanvasWrap" class="pdf-canvas-wrap">
             <canvas id="pdfCanvas"></canvas>
+            <iframe id="htmlLiveFrame" class="html-live-frame hidden" title="HTML 交互预览" allow="fullscreen" allowfullscreen></iframe>
             <article id="docHtmlView" class="doc-html-view hidden"></article>
             <div id="demoPreviewNotice" class="demo-preview-notice hidden">
               <p>当前为示例文本试听模式，点击左上角「书架」可导入手机/平板本地文档。</p>
